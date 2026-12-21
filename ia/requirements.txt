@@ -1,0 +1,9 @@
+# Python 3.11 (TensorFlow n'est pas encore publié pour Python 3.14)
+# Installation : py -3.11 -m pip install -r ia\requirements.txt
+tensorflow>=2.16
+numpy>=1.26
+pandas>=2.2
+scikit-learn>=1.4
+matplotlib>=3.8
+pyodbc>=5.1
+flask>=3.0

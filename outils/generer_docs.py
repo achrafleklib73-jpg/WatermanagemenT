@@ -1,0 +1,140 @@
+"""Génère la documentation technique à partir du catalogue de SQL Server (toujours à jour).
+
+    py -3.11 outils\\generer_docs.py --serveur "localhost\\SQLEXPRESS"
+
+Produit dans docs/ :
+    DICTIONNAIRE_DONNEES.md   toutes les tables et colonnes (types, clés, masquage, tables temporelles)
+    MODELE_DONNEES.md         diagramme entité-association (Mermaid) par domaine, issu des clés étrangères
+    INVENTAIRE_OBJETS.md      fonctions, vues, triggers, procédures par schéma
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+RACINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RACINE))
+from ia.donnees import connexion, lire_requete  # noqa: E402
+
+DOCS = RACINE / "docs"
+DOMAINES = {
+    "ref": "Référentiels", "hydro": "Ressources en eau", "distrib": "Distribution", "mer": "Eau de mer",
+    "qualite": "Qualité de l'eau", "assain": "Assainissement", "pilotage": "Pilotage et décision",
+    "ia": "Intelligence artificielle", "audit": "Audit", "secu": "Sécurité", "test": "Tests",
+}
+
+REQ_FK = """
+SELECT SCHEMA_NAME(tp.schema_id) AS s_enfant, tp.name AS t_enfant, SCHEMA_NAME(tr.schema_id) AS s_parent,
+       tr.name AS t_parent, cp.name AS colonne
+FROM sys.foreign_keys fk
+JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+JOIN sys.tables tp ON tp.object_id = fk.parent_object_id
+JOIN sys.tables tr ON tr.object_id = fk.referenced_object_id
+JOIN sys.columns cp ON cp.object_id = fkc.parent_object_id AND cp.column_id = fkc.parent_column_id
+ORDER BY 1, 2"""
+
+REQ_OBJETS = """
+SELECT SCHEMA_NAME(o.schema_id) AS schema_nom, o.name AS nom, o.type_desc AS type_objet,
+       CAST(ISNULL(m.definition, '') AS NVARCHAR(MAX)) AS definition
+FROM sys.objects o LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
+WHERE o.is_ms_shipped = 0 AND o.type IN ('FN','IF','TF','V','TR','P')
+ORDER BY o.type_desc, 1, 2"""
+
+LIBELLES = {"SQL_SCALAR_FUNCTION": "Fonctions scalaires", "SQL_INLINE_TABLE_VALUED_FUNCTION": "Fonctions table (inline)",
+            "SQL_TABLE_VALUED_FUNCTION": "Fonctions table (multi-instructions)", "VIEW": "Vues",
+            "SQL_TRIGGER": "Triggers", "SQL_STORED_PROCEDURE": "Procédures stockées"}
+
+
+def entete(titre: str) -> list[str]:
+    return [f"# {titre}", "", f"_Généré automatiquement depuis la base le {datetime.now():%d/%m/%Y à %H:%M} "
+            "par `outils/generer_docs.py` — ne pas modifier à la main._", ""]
+
+
+def dictionnaire(cols) -> str:
+    l = entete("Dictionnaire de données — SIGIE")
+    tables = cols.groupby(["schema_nom", "table_nom"], sort=False)
+    l += [f"**{tables.ngroups} tables, {len(cols)} colonnes.**", ""]
+    for schema, g_s in cols.groupby("schema_nom", sort=False):
+        l += [f"## Schéma `{schema}` — {DOMAINES.get(schema, schema)}", ""]
+        for table, g in g_s.groupby("table_nom", sort=False):
+            temp = g["type_temporel"].iloc[0]
+            l += [f"### `{schema}.{table}`" + (" — table temporelle (historique automatique)" if temp == "SYSTEM_VERSIONED_TEMPORAL_TABLE" else ""), "",
+                  "| Colonne | Type | Null | Clé | Particularité |", "|---|---|---|---|---|"]
+            for _, c in g.iterrows():
+                cle = "PK" if c.cle_primaire else ""
+                if c.cle_etrangere_vers:
+                    cle = (cle + " " if cle else "") + f"FK → `{c.cle_etrangere_vers}`"
+                part = ", ".join(x for x, ok in [("identité", c.identite), ("calculée", c.calculee), ("masquée (DDM)", c.masquee)] if ok)
+                l.append(f"| `{c.colonne}` | {c.type_donnee} | {'oui' if c.nullable else 'non'} | {cle} | {part} |")
+            l.append("")
+    return "\n".join(l)
+
+
+def modele(cols, fks) -> str:
+    l = entete("Modèle de données — SIGIE")
+    l += ["Un diagramme par domaine (schéma). Les tables d'autres domaines référencées apparaissent sans attributs.", ""]
+    par_schema = defaultdict(list)
+    for _, f in fks.iterrows():
+        par_schema[f.s_enfant].append(f)
+    nom = lambda s, t: f"{s}_{t}"
+    for schema, titre in DOMAINES.items():
+        g_s = cols[cols.schema_nom == schema]
+        if g_s.empty:
+            continue
+        l += [f"## {titre} (`{schema}`)", "", "```mermaid", "erDiagram"]
+        for table, g in g_s.groupby("table_nom", sort=False):
+            l.append(f"    {nom(schema, table)} {{")
+            for _, c in g.iterrows():
+                typ = c.type_donnee.split("(")[0]
+                cle = "PK" if c.cle_primaire else ("FK" if c.cle_etrangere_vers else "")
+                l.append(f"        {typ} {c.colonne} {cle}".rstrip())
+            l.append("    }")
+        for f in par_schema.get(schema, []):
+            l.append(f'    {nom(f.s_parent, f.t_parent)} ||--o{{ {nom(f.s_enfant, f.t_enfant)} : "{f.colonne}"')
+        l += ["```", ""]
+    return "\n".join(l)
+
+
+def inventaire(obj) -> str:
+    l = entete("Inventaire des objets programmables — SIGIE")
+    l += ["| Type | Nombre |", "|---|---|"]
+    for t, g in obj.groupby("type_objet"):
+        l.append(f"| {LIBELLES.get(t, t)} | {len(g)} |")
+    l.append("")
+    for t in LIBELLES:
+        g = obj[obj.type_objet == t]
+        if g.empty:
+            continue
+        l += [f"## {LIBELLES[t]} ({len(g)})", "", "| Objet | Rôle |", "|---|---|"]
+        for _, o in g.iterrows():
+            # rôle = premier commentaire « -- » qui précède la création de l'objet dans son code source
+            role = next((x.strip("- ").strip() for x in o.definition.splitlines() if x.strip().startswith("--")), "")
+            l.append(f"| `{o.schema_nom}.{o.nom}` | {role[:140]} |")
+        l.append("")
+    return "\n".join(l)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--serveur", default=r"localhost\SQLEXPRESS")
+    p.add_argument("--base", default="GestionEau")
+    a = p.parse_args()
+    conn = connexion(a.serveur, a.base)
+    cols = lire_requete(conn, "EXEC audit.sp_DictionnaireDonnees")
+    fks = lire_requete(conn, REQ_FK)
+    obj = lire_requete(conn, REQ_OBJETS)
+    conn.close()
+    DOCS.mkdir(exist_ok=True)
+    (DOCS / "DICTIONNAIRE_DONNEES.md").write_text(dictionnaire(cols), encoding="utf-8")
+    (DOCS / "MODELE_DONNEES.md").write_text(modele(cols, fks), encoding="utf-8")
+    (DOCS / "INVENTAIRE_OBJETS.md").write_text(inventaire(obj), encoding="utf-8")
+    n_tables = cols.groupby(["schema_nom", "table_nom"]).ngroups
+    print(f"Documentation générée : {n_tables} tables, {len(cols)} colonnes, {len(fks)} clés étrangères, {len(obj)} objets programmables.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

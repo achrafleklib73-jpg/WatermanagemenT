@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Journaux d'exécution (contiennent le nom du poste)
+logs/
+
+# Sauvegardes SQL Server
+*.bak
+
+# Éditeurs / système
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini

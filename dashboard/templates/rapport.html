@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rapport mensuel — SIGIE</title>
+<style>
+:root { --encre: #0b0b0b; --encre-2: #52514e; --encre-3: #898781; --grille: #e1e0d9; --accent: #2a78d6; --page: #ffffff; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--encre); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1000px; margin: 0 auto; padding: 32px 24px 48px; }
+header { border-bottom: 3px solid var(--accent); padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: end; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 22px; margin: 0; }
+.sous { color: var(--encre-2); }
+.actions button, .actions a { font: inherit; border: 1px solid var(--grille); background: #f3f2ee; border-radius: 6px; padding: 6px 12px; cursor: pointer; color: inherit; text-decoration: none; }
+.kpi { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-bottom: 22px; }
+.kpi div { border: 1px solid var(--grille); border-radius: 8px; padding: 10px 12px; }
+.kpi b { display: block; font-size: 20px; }
+.kpi span { color: var(--encre-2); font-size: 12px; }
+h2 { font-size: 15px; margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--grille); }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; color: var(--encre-3); font-weight: 500; padding: 5px 6px; border-bottom: 1px solid var(--grille); }
+td { padding: 5px 6px; border-bottom: 1px solid var(--grille); font-variant-numeric: tabular-nums; }
+td.n, th.n { text-align: right; }
+.vide { color: var(--encre-3); }
+footer { margin-top: 28px; color: var(--encre-3); font-size: 11px; }
+@media (max-width: 640px) { .kpi { grid-template-columns: 1fr 1fr; } }
+@media print { .actions { display: none; } main { padding: 0; } h2 { break-after: avoid; } table { break-inside: auto; } tr { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Rapport mensuel de gestion de l'eau</h1>
+      <div class="sous">Période : {{ "%02d"|format(mois) }}/{{ annee }} — SIGIE (données simulées)</div>
+    </div>
+    <div class="actions">
+      <form method="get" style="display:inline-flex; gap:6px">
+        <input type="number" name="mois" min="1" max="12" value="{{ mois }}" style="width:64px" aria-label="Mois">
+        <input type="number" name="annee" min="2020" max="2100" value="{{ annee }}" style="width:84px" aria-label="Année">
+        <button type="submit">Afficher</button>
+      </form>
+      <button onclick="window.print()">Imprimer / PDF</button>
+      <a href="/">Tableau de bord</a>
+    </div>
+  </header>
+
+  {% if national %}
+  <div class="kpi">
+    <div><b>{{ ("%.1f"|format(national.taux_remplissage_pct or 0)).replace(".", ",") }} %</b><span>remplissage des barrages (aujourd'hui)</span></div>
+    <div><b>{{ ("%.1f"|format(national.rendement_reseau_30j_pct or 0)).replace(".", ",") }} %</b><span>rendement du réseau (30 j)</span></div>
+    <div><b>{{ ("%.1f"|format(national.conformite_qualite_30j_pct or 0)).replace(".", ",") }} %</b><span>conformité sanitaire (30 j)</span></div>
+    <div><b>{{ national.alertes_critiques }}</b><span>alertes critiques actives</span></div>
+  </div>
+  {% endif %}
+
+  {% for titre, lignes in sections %}
+    <h2>{{ loop.index }}. {{ titre }}</h2>
+    {% if lignes %}
+      <table>
+        <thead><tr>{% for c in lignes[0].keys() %}<th class="{{ 'n' if lignes[0][c] is number }}">{{ c.replace('_', ' ') }}</th>{% endfor %}</tr></thead>
+        <tbody>
+        {% for l in lignes %}
+          <tr>{% for c, v in l.items() %}<td class="{{ 'n' if v is number }}">{% if v is number %}{{ "{:,.2f}".format(v).replace(",", " ").replace(".00", "").replace(".", ",") }}{% else %}{{ v if v is not none else "—" }}{% endif %}</td>{% endfor %}</tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="vide">Aucune donnée pour ce mois.</p>
+    {% endif %}
+  {% endfor %}
+
+  <footer>Généré le {{ genere.strftime("%d/%m/%Y à %H:%M") }} par pilotage.sp_RapportMensuel (8 jeux de résultats). Données synthétiques à remplacer par les mesures officielles.</footer>
+</main>
+</body>
+</html>
