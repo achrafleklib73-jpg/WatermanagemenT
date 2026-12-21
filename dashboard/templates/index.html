@@ -1,826 +1,515 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SIGIE — Pilotage de l'eau</title>
-<script src="{{ url_for('static', filename='chart.umd.min.js') }}"></script>
+<title>SIGIE-Q — Surveillance de la qualité et production d'eau potable</title>
+<script src="/static/chart.umd.min.js"></script>
 <style>
-:root {
-  color-scheme: light;
-  --page: #f9f9f7; --surface: #fcfcfb; --surface-2: #f3f2ee; --bord: rgba(11,11,11,0.10);
-  --encre: #0b0b0b; --encre-2: #52514e; --encre-3: #898781; --grille: #e1e0d9; --axe: #c3c2b7;
-  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100;
-  --bon: #0ca30c; --vigilance: #fab219; --serieux: #ec835a; --critique: #d03b3b; --texte-bon: #006300;
-  --accent: #2a78d6;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --page: #0d0d0d; --surface: #1a1a19; --surface-2: #232321; --bord: rgba(255,255,255,0.10);
-    --encre: #f0efec; --encre-2: #c3c2b7; --encre-3: #898781; --grille: #2c2c2a; --axe: #383835;
-    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --texte-bon: #0ca30c; --accent: #3987e5;
-  }
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --page: #0d0d0d; --surface: #1a1a19; --surface-2: #232321; --bord: rgba(255,255,255,0.10);
-  --encre: #f0efec; --encre-2: #c3c2b7; --encre-3: #898781; --grille: #2c2c2a; --axe: #383835;
-  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --texte-bon: #0ca30c; --accent: #3987e5;
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--encre); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--bord); position: sticky; top: 0; z-index: 5; }
-header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; }
-header .sous { color: var(--encre-3); font-size: 13px; }
-header .droite { margin-left: auto; display: flex; gap: 10px; align-items: center; color: var(--encre-2); font-size: 13px; }
-button, select, input { font: inherit; color: inherit; }
-.btn { background: var(--surface-2); border: 1px solid var(--bord); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
-.btn:hover { border-color: var(--axe); }
-.btn.primaire { background: var(--accent); border-color: var(--accent); color: #fff; }
-nav { display: flex; gap: 4px; padding: 10px 24px 0; background: var(--surface); border-bottom: 1px solid var(--bord); overflow-x: auto; }
-nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px 10px; color: var(--encre-2); cursor: pointer; white-space: nowrap; }
-nav button[aria-selected="true"] { color: var(--encre); border-bottom-color: var(--accent); font-weight: 600; }
-main { padding: 20px 24px 40px; max-width: 1440px; margin: 0 auto; }
-section { display: none; } section.actif { display: block; }
-.grille { display: grid; gap: 16px; }
-.g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.g32 { grid-template-columns: 3fr 2fr; }
-.carte { background: var(--surface); border: 1px solid var(--bord); border-radius: 12px; padding: 16px 18px; min-width: 0; }
-.carte h2 { font-size: 14px; margin: 0 0 2px; font-weight: 650; }
-.carte .aide { color: var(--encre-3); font-size: 12.5px; margin: 0 0 12px; }
-.tuile .lib { color: var(--encre-2); font-size: 12.5px; }
-.tuile .val { font-size: 28px; font-weight: 650; margin: 4px 0 2px; }
-.tuile .det { color: var(--encre-3); font-size: 12px; }
-.graphe { position: relative; height: 300px; }
-.graphe.haut { height: 360px; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { text-align: left; color: var(--encre-3); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--grille); white-space: nowrap; }
-td { padding: 7px 8px; border-bottom: 1px solid var(--grille); vertical-align: top; }
-td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.defile { max-height: 420px; overflow: auto; }
-.statut { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-weight: 550; }
-.statut i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-.st-critique i { background: var(--critique); } .st-attention i { background: var(--vigilance); }
-.st-info i { background: var(--encre-3); } .st-bon i { background: var(--bon); } .st-serieux i { background: var(--serieux); }
-.ok { color: var(--texte-bon); font-weight: 600; } .ko { color: var(--critique); font-weight: 600; }
-.jauge { height: 6px; background: var(--grille); border-radius: 3px; overflow: hidden; min-width: 80px; }
-.jauge b { display: block; height: 100%; background: var(--s1); border-radius: 3px; }
-.formulaire { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 16px; align-items: end; }
-.formulaire label { display: block; color: var(--encre-2); font-size: 12.5px; margin-bottom: 6px; }
-.formulaire input[type=range] { width: 100%; accent-color: var(--accent); }
-.formulaire output { font-weight: 600; color: var(--encre); }
-input[type=text], select { width: 100%; background: var(--surface-2); border: 1px solid var(--bord); border-radius: 8px; padding: 7px 10px; }
-.note { color: var(--encre-3); font-size: 12px; margin-top: 10px; }
-.vide { color: var(--encre-3); padding: 18px 0; text-align: center; }
-.puce { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
-.chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--bord); font-size: 12px; color: var(--encre-2); }
-@media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, minmax(0,1fr)); } .g32, .g2 { grid-template-columns: 1fr; } .formulaire { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 560px) { header, nav, main { padding-left: 16px; padding-right: 16px; } .g4, .formulaire { grid-template-columns: 1fr; } }
+  :root { --fond:#f4f7f8; --carte:#fff; --encre:#14283a; --gris:#5b6b78; --ligne:#dfe6ea; --bleu:#1b7f95; --bleu2:#0b3c5d;
+          --orange:#e39b2e; --rouge:#c4513a; --vert:#4e9a6f; --clair:#eaf4f6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI", Calibri, sans-serif; background:var(--fond); color:var(--encre); font-size:14px; }
+  header { background:var(--bleu2); color:#fff; padding:14px 24px; display:flex; align-items:center; gap:18px; }
+  header h1 { font-size:19px; margin:0; font-weight:600; }
+  header .sous { opacity:.8; font-size:13px; }
+  header .date { margin-left:auto; font-size:13px; background:rgba(255,255,255,.12); padding:5px 10px; border-radius:6px; }
+  nav { display:flex; flex-wrap:wrap; gap:4px; padding:8px 18px; background:#fff; border-bottom:1px solid var(--ligne); position:sticky; top:0; z-index:5; }
+  nav button { border:0; background:none; padding:8px 12px; border-radius:6px; cursor:pointer; color:var(--gris); font-size:13.5px; }
+  nav button.actif { background:var(--clair); color:var(--bleu2); font-weight:600; }
+  nav .badge:empty { display:none; }
+  nav .badge { font-size:11px; background:var(--clair); color:var(--bleu2); border-radius:8px; padding:1px 6px; margin-left:4px; }
+  nav .partie { font-size:11px; color:#9aa6ae; margin:0 2px 0 10px; align-self:center; }
+  main { padding:18px 24px 40px; }
+  .onglet { display:none; } .onglet.actif { display:block; }
+  .grille { display:grid; gap:14px; }
+  .g2 { grid-template-columns: repeat(2, minmax(0,1fr)); } .g3 { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .g4 { grid-template-columns: repeat(4, minmax(0,1fr)); } .g6 { grid-template-columns: repeat(6, minmax(0,1fr)); }
+  @media (max-width: 1100px) { .g2,.g3,.g4,.g6 { grid-template-columns: 1fr 1fr; } }
+  .carte { background:var(--carte); border:1px solid var(--ligne); border-radius:10px; padding:14px 16px; min-width:0; }
+  .carte h3 { margin:0 0 10px; font-size:14.5px; color:var(--bleu2); }
+  .carte p.aide { margin:-4px 0 10px; color:var(--gris); font-size:12.5px; }
+  .kpi .v { font-size:26px; font-weight:600; color:var(--bleu2); } .kpi .l { color:var(--gris); font-size:12.5px; }
+  .kpi.alerte .v { color:var(--rouge); } .kpi.ok .v { color:var(--vert); }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th { text-align:left; color:var(--gris); font-weight:600; border-bottom:1px solid var(--ligne); padding:6px 6px; position:sticky; top:0; background:#fff; }
+  td { border-bottom:1px solid #eef2f4; padding:5px 6px; vertical-align:top; }
+  tr.clic { cursor:pointer; } tr.clic:hover { background:var(--clair); }
+  .defile { max-height:420px; overflow:auto; }
+  .tag { display:inline-block; padding:1px 7px; border-radius:8px; font-size:11.5px; background:#eef2f4; }
+  .tag.Critique,.tag.ko,.tag.A_SURVEILLER { background:#f7dcd5; color:#8c2f1c; } .tag.Attention,.tag.LAVAGE_REQUIS { background:#fbecd2; color:#7a4d06; }
+  .tag.ok,.tag.NORMAL,.tag.IA { background:#dcefe3; color:#2b6644; } .tag.REGLE { background:#e3ecf5; color:#1d4a73; }
+  .barre { display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin-bottom:12px; }
+  .barre label { font-size:12px; color:var(--gris); display:flex; flex-direction:column; gap:3px; }
+  select,input { padding:6px 8px; border:1px solid var(--ligne); border-radius:6px; font-size:13px; background:#fff; }
+  button.action { background:var(--bleu); color:#fff; border:0; padding:8px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
+  .graph { position:relative; height:260px; } .graph.haut { height:320px; } .graph.bas { height:200px; }
+  .decision { font-size:16px; font-weight:600; padding:10px 12px; border-radius:8px; background:var(--clair); color:var(--bleu2); }
+  .decision.ko { background:#f7dcd5; color:#8c2f1c; }
+  .images { display:grid; grid-template-columns: repeat(auto-fill, minmax(420px,1fr)); gap:12px; }
+  .images img { width:100%; border:1px solid var(--ligne); border-radius:8px; background:#fff; }
+  .muet { color:var(--gris); font-size:12.5px; }
+  svg text { font-family:"Segoe UI", sans-serif; }
+  .chemin { font-family: Consolas, monospace; font-size:12px; }
 </style>
 </head>
 <body>
 <header>
-  <div>
-    <h1>SIGIE — Pilotage intelligent de l'eau</h1>
-    <div class="sous">Barrages · nappes · distribution · qualité · eau de mer · IA</div>
-  </div>
-  <div class="droite">
-    <span id="date-ref">—</span>
-    <a class="btn" href="/rapport" target="_blank" style="text-decoration:none">🖶 Rapport mensuel</a>
-    <button class="btn" id="theme" title="Changer de thème">◐ Thème</button>
-    <button class="btn" id="rafraichir">↻ Actualiser</button>
-  </div>
+  <div><h1>SIGIE-Q — Qualité de l'eau et production d'eau potable</h1>
+       <div class="sous">Partie 5 · 5.1 surveillance prédictive et traçabilité des pollutions · 5.2 optimisation adaptative de la station</div></div>
+  <div class="date" id="date-jour">…</div>
+  <a class="date" href="/rapport" style="color:#fff;text-decoration:none">Rapport imprimable</a>
 </header>
-<nav role="tablist">
-  <button role="tab" aria-selected="true" data-onglet="ensemble">Vue d'ensemble</button>
-  <button role="tab" data-onglet="ressources">Ressources</button>
-  <button role="tab" data-onglet="conso">Consommation</button>
-  <button role="tab" data-onglet="planif">Planification</button>
-  <button role="tab" data-onglet="agri">Agriculture &amp; énergie</button>
-  <button role="tab" data-onglet="reseau">Réseau &amp; fuites</button>
-  <button role="tab" data-onglet="abonnes">Abonnés &amp; compteurs</button>
-  <button role="tab" data-onglet="qualite">Qualité</button>
-  <button role="tab" data-onglet="ia">Intelligence artificielle</button>
-  <button role="tab" data-onglet="scenario">Simulateur « et si ? »</button>
-  <button role="tab" data-onglet="panne">Impact d'une panne</button>
+<nav id="nav">
+  <button data-o="ensemble" class="actif">Vue d'ensemble</button>
+  <span class="partie">5.1</span>
+  <button data-o="surveillance">Surveillance</button>
+  <button data-o="pollutions">Pollutions et traçage<span class="badge" id="b-inc"></span></button>
+  <button data-o="simulateur">Simulateur de déversement</button>
+  <button data-o="eutro">Eutrophisation et microbiologie</button>
+  <span class="partie">5.2</span>
+  <button data-o="station">Station de traitement</button>
+  <button data-o="maintenance">Maintenance<span class="badge" id="b-eq"></span></button>
+  <button data-o="tracabilite">Traçabilité</button>
+  <span class="partie">Pilotage</span>
+  <button data-o="ia">Modèles d'IA</button>
+  <button data-o="alertes">Alertes<span class="badge" id="b-al"></span></button>
 </nav>
 <main>
-  <!-- ======================= VUE D'ENSEMBLE ======================= -->
-  <section id="ensemble" class="actif">
-    <div class="grille g4" id="tuiles"></div>
-    <div class="grille g32" style="margin-top:16px">
-      <div class="carte">
-        <h2>Remplissage des barrages</h2>
-        <p class="aide">% de la capacité, relevé hebdomadaire — seuils d'alerte (40 %) et critique (20 %) en pointillés</p>
-        <div class="graphe haut"><canvas id="g-barrages"></canvas></div>
-      </div>
-      <div class="carte">
-        <h2>Alertes actives</h2>
-        <p class="aide">Générées automatiquement par les triggers, les procédures et l'IA</p>
-        <div class="defile" style="max-height:360px"><table id="t-alertes"></table></div>
-      </div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Notifications envoyées</h2>
-      <p class="aide">File d'attente alimentée par trigger, routée selon les abonnements (région, catégorie, niveau) et vidée par lots (UPDLOCK + READPAST)</p>
-      <div class="defile" style="max-height:260px"><table id="t-notifications"></table></div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Tournées des équipes</h2>
-      <p class="aide">Affectation automatique (premier ajustement) : priorité sanitaire, puis valeur par heure, dans la limite de 8 h par équipe</p>
-      <div class="defile" style="max-height:300px"><table id="t-tournees"></table></div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Interventions terrain ouvertes</h2>
-      <p class="aide">Tickets créés automatiquement (contamination, fuite détectée par l'IA) ou manuellement</p>
-      <div class="defile"><table id="t-interventions"></table></div>
-    </div>
-  </section>
 
-  <!-- ======================= RESSOURCES ======================= -->
-  <section id="ressources">
-    <div class="carte">
-      <h2>Barrages</h2>
-      <p class="aide">État, autonomie sans pluie, apport prévu demain par le réseau récurrent (intervalle à 90 %)</p>
-      <table id="t-barrages"></table>
-    </div>
-    <div class="grille g2" style="margin-top:16px">
-      <div class="carte">
-        <h2>Évolution du niveau des nappes</h2>
-        <p class="aide">Mètres depuis le premier relevé, base commune : une courbe qui descend = l'eau s'enfonce</p>
-        <div class="graphe"><canvas id="g-nappes"></canvas></div>
-      </div>
-      <div class="carte">
-        <h2>Tendance des nappes</h2>
-        <p class="aide">Régression linéaire calculée en T-SQL sur 365 jours</p>
-        <table id="t-nappes"></table>
-      </div>
-    </div>
-    <div class="grille g2" style="margin-top:16px">
-      <div class="carte">
-        <h2>Envasement des barrages</h2>
-        <p class="aide">Capacité perdue depuis la mise en service et projection à 0,5 %/an (ordre de grandeur national)</p>
-        <table id="t-envasement"></table>
-      </div>
-      <div class="carte">
-        <h2>Crues : lâchers préventifs</h2>
-        <p class="aide">Remplissage projeté à 3 jours avec la prévision HAUTE de l'IA ; au-delà de 97 % : lâcher préventif</p>
-        <table id="t-crues"></table>
-      </div>
-    </div>
-  </section>
+<!-- ============================================================ VUE D'ENSEMBLE -->
+<section class="onglet actif" id="ensemble">
+  <div class="grille g6" id="kpis"></div>
+  <div class="carte" style="margin-top:14px">
+    <h3>Le bassin, de la ressource au robinet</h3>
+    <p class="aide">Sources de pollution (au-dessus), stations de mesure le long de l'oued (couleur = état), retenue, captage, stations de traitement, réservoirs et secteurs.</p>
+    <svg id="carte" viewBox="0 0 1200 300" style="width:100%;height:auto"></svg>
+  </div>
+  <div class="grille g2" style="margin-top:14px">
+    <div class="carte"><h3>Performance de la détection (vérité terrain des événements simulés)</h3><div class="grille g4" id="perf"></div></div>
+    <div class="carte"><h3>Alertes des 90 derniers jours par catégorie</h3><div class="graph bas"><canvas id="g-alertes"></canvas></div></div>
+  </div>
+</section>
 
-  <!-- ======================= CONSOMMATION ======================= -->
-  <section id="conso">
-    <div class="carte">
-      <h2>Consommation quotidienne par usage</h2>
-      <p class="aide">m³ / jour, 120 derniers jours</p>
-      <div class="graphe haut"><canvas id="g-conso"></canvas></div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Prévision de demain (réseau de neurones MLP)</h2>
-      <p class="aide">Utilisée automatiquement par la planification du dessalement</p>
-      <table id="t-prev-conso"></table>
-    </div>
-  </section>
+<!-- ============================================================ SURVEILLANCE -->
+<section class="onglet" id="surveillance">
+  <div class="barre">
+    <label>Point de mesure<select id="s-point"></select></label>
+    <label>Période<select id="s-jours"><option>90</option><option selected>180</option><option>365</option><option>730</option></select></label>
+  </div>
+  <div class="grille g2">
+    <div class="carte"><h3>Turbidité et matière organique</h3><div class="graph"><canvas id="g-s1"></canvas></div></div>
+    <div class="carte"><h3>Azote et conductivité</h3><div class="graph"><canvas id="g-s2"></canvas></div></div>
+    <div class="carte"><h3>Oxygène dissous et pH</h3><div class="graph"><canvas id="g-s3"></canvas></div></div>
+    <div class="carte"><h3>Score de pollution de l'IA (modèle de comportement normal)</h3>
+      <p class="aide">Écart entre la mesure et ce que la sonde devrait mesurer compte tenu de la pluie, de la saison et du point. Au-dessus de 1 : anomalie.</p>
+      <div class="graph bas"><canvas id="g-s4"></canvas></div></div>
+  </div>
+  <div class="grille g2" style="margin-top:14px">
+    <div class="carte"><h3>Rapport qualité du point (12 mois) — indice CCME</h3><div id="ccme" class="muet"></div><div class="defile" style="max-height:300px"><table id="t-ccme"></table></div></div>
+    <div class="carte"><h3>Validation des sondes par le laboratoire</h3><p class="aide">Biais > 15 % : étalonnage ; corrélation < 0,7 : à vérifier.</p><div class="defile" style="max-height:300px"><table id="t-valid"></table></div></div>
+  </div>
+</section>
 
-  <!-- ======================= PLANIFICATION ======================= -->
-  <section id="planif">
-    <div class="carte">
-      <h2>Demande des 7 prochains jours (Transformer probabiliste)</h2>
-      <p class="aide">Total toutes zones, m³/jour — médiane et intervalle 10-90 % : la demande réelle sort de la bande un jour sur cinq</p>
-      <div class="graphe haut"><canvas id="g-eventail"></canvas></div>
-    </div>
-    <div class="grille g2" style="margin-top:16px">
-      <div class="carte">
-        <h2>Plan hebdomadaire de dessalement</h2>
-        <p class="aide">Q50 : demande médiane ; Q90 : prudent (couvre 9 jours sur 10)</p>
-        <div style="display:flex; gap:10px; margin-bottom:12px; flex-wrap:wrap">
-          <select id="i-region-plan" aria-label="Région" style="max-width:240px"></select>
-          <button class="btn" data-q="Q50">Médiane (Q50)</button>
-          <button class="btn primaire" data-q="Q90">Prudent (Q90)</button>
-        </div>
-        <table id="t-plan-hebdo"><tr><td class="vide">Choisir une région et un niveau de prudence</td></tr></table>
-      </div>
-      <div class="carte">
-        <h2>Sécheresse : indice SPI à 3 mois</h2>
-        <p class="aide">Indice de précipitation standardisé (OMM) — sous -1 : sécheresse ; sous -2 : extrême</p>
-        <div class="graphe"><canvas id="g-spi"></canvas></div>
-      </div>
-    </div>
-    <div class="grille g2" style="margin-top:16px">
-      <div class="carte">
-        <h2>Courbes de gestion des barrages</h2>
-        <p class="aide">Remplissage actuel face au minimum visé ce mois-ci</p>
-        <table id="t-courbes"></table>
-      </div>
-      <div class="carte">
-        <h2>Transferts inter-bassins proposés</h2>
-        <p class="aide">Optimisation : déficits couverts par les barrages excédentaires, dans la capacité des liaisons (liaisons hypothétiques)</p>
-        <table id="t-transferts"></table>
-      </div>
-    </div>
-  </section>
+<!-- ============================================================ POLLUTIONS -->
+<section class="onglet" id="pollutions">
+  <div class="grille g2">
+    <div class="carte"><h3>Incidents de pollution</h3><p class="aide">Cliquer une ligne pour voir le traçage et la propagation. « Réelle » : source de l'événement simulé (vérité terrain).</p>
+      <div class="defile"><table id="t-inc"></table></div></div>
+    <div class="carte"><h3 id="inc-titre">Détail de l'incident</h3><div id="inc-detail" class="muet">Sélectionner un incident.</div>
+      <div class="graph bas" style="margin-top:10px"><canvas id="g-trac"></canvas></div></div>
+  </div>
+  <div class="carte" style="margin-top:14px"><h3>Cartographie des contaminations (P90 sur 12 mois, classe de qualité)</h3>
+    <div class="barre"><label>Paramètre<select id="c-param">
+      <option value="NH4">Ammonium</option><option value="ECOLI">E. coli</option><option value="CR">Chrome</option><option value="PB">Plomb</option>
+      <option value="NO3">Nitrates</option><option value="PEST">Pesticides</option><option value="PFAS">PFAS</option><option value="DBO5">DBO5</option>
+      <option value="MCLR">Microcystine</option><option value="CHLA">Chlorophylle a</option></select></label></div>
+    <svg id="carte-contam" viewBox="0 0 1200 200" style="width:100%;height:auto"></svg>
+  </div>
+</section>
 
-  <!-- ======================= AGRICULTURE & ÉNERGIE ======================= -->
-  <section id="agri">
-    <div class="grille g4" id="tuiles-agri"></div>
-    <div class="grille g32" style="margin-top:16px">
-      <div class="carte">
-        <h2>Satisfaction des besoins des cultures (FAO-56)</h2>
-        <p class="aide">Volume distribué / besoin théorique (Kc × ET0 Hargreaves − pluie efficace, divisé par l'efficience) — au-dessus de 100 % : sur-irrigation</p>
-        <div class="graphe"><canvas id="g-irrigation"></canvas></div>
-      </div>
-      <div class="carte">
-        <h2>Périmètres irrigués (12 mois)</h2>
-        <p class="aide">Économie si le réseau passait au goutte-à-goutte (efficience 0,9)</p>
-        <table id="t-irrigation"></table>
-      </div>
+<!-- ============================================================ SIMULATEUR -->
+<section class="onglet" id="simulateur">
+  <div class="carte">
+    <h3>Et si un déversement se produisait aujourd'hui ?</h3>
+    <p class="aide">Propagation vers l'aval (vitesse, atténuation, dilution dans la retenue), concentrations attendues à chaque point et décision pour le captage. Simulation sans effet sur la base.</p>
+    <div class="barre">
+      <label>Source<select id="d-source"></select></label>
+      <label>Intensité<input id="d-int" type="number" value="1.5" step="0.1" min="0.1" max="5"></label>
+      <label>Durée (jours)<input id="d-duree" type="number" value="2" min="1" max="10"></label>
+      <button class="action" id="d-go">Simuler</button>
     </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Mix d'approvisionnement au moindre coût</h2>
-      <p class="aide">Ordre de mérite sous contraintes de durabilité : eau potable d'abord, eaux usées réservées à l'irrigation, prélèvements limités à ce que barrages et nappes fournissent durablement</p>
-      <div style="display:flex; gap:10px; margin-bottom:12px"><select id="i-region-mix" aria-label="Région" style="max-width:260px"></select></div>
-      <table id="t-mix"></table>
-      <p class="note" id="mix-synthese"></p>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Énergie et carbone de l'approvisionnement (30 jours)</h2>
-      <p class="aide">Facteur d'émission du réseau électrique indicatif (paramètre FACTEUR_CO2_KG_KWH) ; part renouvelable déduite</p>
-      <table id="t-energie"></table>
-    </div>
-  </section>
+    <div id="d-decision"></div>
+  </div>
+  <div class="carte" style="margin-top:14px"><h3>Impact attendu par point</h3><div class="defile"><table id="t-dev"></table></div></div>
+</section>
 
-  <!-- ======================= ABONNÉS ======================= -->
-  <section id="abonnes">
-    <div class="grille g4" id="tuiles-abonnes"></div>
-    <div class="grille g32" style="margin-top:16px">
-      <div class="carte">
-        <h2>Compteurs à contrôler en priorité</h2>
-        <p class="aide">Détectés par l'autoencodeur sur 24 mois de factures, classés par enjeu financier annuel</p>
-        <div class="defile"><table id="t-suspects"></table></div>
-      </div>
-      <div class="carte">
-        <h2>Typologie de consommation</h2>
-        <p class="aide">Segments trouvés par k-means dans l'espace latent de l'autoencodeur (abonnés normaux)</p>
-        <table id="t-segments"></table>
-        <h2 style="margin-top:20px">Anomalies par type</h2>
-        <table id="t-types-anomalies"></table>
-      </div>
-    </div>
-  </section>
+<!-- ============================================================ EUTRO / MICRO -->
+<section class="onglet" id="eutro">
+  <div class="carte"><h3>Chlorophylle a dans la retenue et prévision de l'IA à 7 jours</h3>
+    <p class="aide">Au-delà du seuil (ligne rouge) : efflorescence algale, risque de cyanotoxines, goût et odeur. La prévision à J+7 laisse le temps de préparer le charbon actif.</p>
+    <div class="graph haut"><canvas id="g-chla"></canvas></div></div>
+  <div class="grille g2" style="margin-top:14px">
+    <div class="carte"><h3>État trophique mensuel (classes OCDE)</h3><div class="defile" style="max-height:330px"><table id="t-troph"></table></div></div>
+    <div class="carte"><h3>Risque de contamination fécale estimé par l'IA</h3>
+      <div class="barre"><label>Point<select id="m-point"></select></label></div>
+      <p class="aide">Probabilité quotidienne (sondes + pluie) et résultats E. coli du laboratoire (2 jours de délai). Au-dessus de 0,5 : prélèvement renforcé.</p>
+      <div class="graph"><canvas id="g-ecoli"></canvas></div></div>
+  </div>
+</section>
 
-  <!-- ======================= RÉSEAU ======================= -->
-  <section id="reseau">
-    <div class="grille g2">
-      <div class="carte">
-        <h2>Rendement du réseau par secteur</h2>
-        <p class="aide">Volume facturé / volume injecté, 30 derniers jours — objectif 80 %</p>
-        <div class="graphe"><canvas id="g-rendement"></canvas></div>
-      </div>
-      <div class="carte">
-        <h2>Indice d'anomalie (IA)</h2>
-        <p class="aide">Score d'écart au comportement normal / seuil — au-dessus de 1 : fuite probable (3 secteurs les plus suspects)</p>
-        <div class="graphe"><canvas id="g-anomalies"></canvas></div>
-      </div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Eau non facturée</h2>
-      <p class="aide">Pertes physiques + sous-comptage, valorisées au coût de production</p>
-      <table id="t-secteurs"></table>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Bilan d'eau IWA et indice de fuites structurelles (ILI)</h2>
-      <p class="aide">ILI = pertes réelles / pertes inévitables (UARL = (18·Lm + 0,8·Nc + 25·Lp)·P) — 1 : minimum technique ; 1,5 : référence européenne</p>
-      <table id="t-iwa"></table>
-    </div>
-  </section>
+<!-- ============================================================ STATION -->
+<section class="onglet" id="station">
+  <div class="barre">
+    <label>Station<select id="st"><option value="ST-OER">ST-OER (eau de surface)</option><option value="ST-NAP">ST-NAP (nappe)</option></select></label>
+    <label>Période<select id="st-jours"><option>90</option><option selected>180</option><option>365</option></select></label>
+  </div>
+  <div class="grille g2">
+    <div class="carte"><h3>Eau brute et eau produite</h3><div class="graph"><canvas id="g-st1"></canvas></div></div>
+    <div class="carte"><h3>Chlore résiduel et THM (sous-produits)</h3><div class="graph"><canvas id="g-st2"></canvas></div></div>
+    <div class="carte"><h3>Doses : opérateur et recommandation de l'IA</h3><div class="graph"><canvas id="g-st3"></canvas></div></div>
+    <div class="carte"><h3>Bilan de l'optimisation (période de test, rejouée dans le jumeau numérique)</h3><div class="defile"><table id="t-bilan"></table></div>
+      <h3 style="margin-top:14px">Indicateurs de performance (12 mois)</h3><div class="defile"><table id="t-kpi-st"></table></div></div>
+  </div>
+  <div class="grille g2" style="margin-top:14px">
+    <div class="carte"><h3>Anticipation : ce que la surveillance (5.1) annonce pour la station</h3>
+      <div class="barre"><label>Jour<input type="date" id="a-date"></label><button class="action" id="a-go">Calculer le plan</button></div>
+      <div class="defile"><table id="t-antic"></table></div></div>
+    <div class="carte"><h3>Simulateur de traitement (jumeau numérique)</h3>
+      <div class="barre" id="sim-champs"></div><button class="action" id="sim-go">Simuler</button>
+      <div id="sim-res" style="margin-top:10px"></div></div>
+  </div>
+  <div class="carte" style="margin-top:14px"><h3>Conformité de l'eau distribuée (12 mois)</h3><div class="grille g3" id="conf"></div></div>
+</section>
 
-  <!-- ======================= QUALITÉ ======================= -->
-  <section id="qualite">
-    <div class="grille g2">
-      <div class="carte">
-        <h2>Conformité par point de contrôle (30 jours)</h2>
-        <p class="aide">Normes indicatives NM 03.7.001 / OMS</p>
-        <div class="defile"><table id="t-conformite"></table></div>
-      </div>
-      <div class="carte">
-        <h2>Risque de contamination prédit par l'IA</h2>
-        <p class="aide">Analyses dont le résultat du laboratoire n'est pas encore connu (48 h)</p>
-        <div class="defile"><table id="t-risques"></table></div>
-      </div>
-    </div>
-  </section>
+<!-- ============================================================ MAINTENANCE -->
+<section class="onglet" id="maintenance">
+  <div class="grille g2">
+    <div class="carte"><h3>État des équipements</h3><p class="aide">Cliquer un équipement pour voir ses capteurs, le score de l'autoencodeur et les pannes.</p><div class="defile"><table id="t-eq"></table></div></div>
+    <div class="carte"><h3 id="eq-titre">Équipement</h3><div class="graph"><canvas id="g-eq1"></canvas></div><div class="graph bas"><canvas id="g-eq2"></canvas></div></div>
+  </div>
+</section>
 
-  <!-- ======================= IA ======================= -->
-  <section id="ia">
-    <div class="carte">
-      <h2>Registre des modèles en production</h2>
-      <p class="aide">Chaque réseau est comparé à une méthode de référence sur une période de test jamais vue pendant l'apprentissage</p>
-      <table id="t-modeles"></table>
-      <p class="note">Données synthétiques : sur des mesures réelles, les erreurs seront plus élevées. Détails et graphiques : ia/resultats/RESULTATS_IA.md</p>
+<!-- ============================================================ TRAÇABILITÉ -->
+<section class="onglet" id="tracabilite">
+  <div class="carte">
+    <h3>De la ressource au robinet</h3>
+    <div class="barre">
+      <label>Secteur<select id="t-sect"><option>SECT-A</option><option>SECT-B</option><option selected>SECT-C</option><option>SECT-D</option></select></label>
+      <label>Jour<input type="date" id="t-date"></label><button class="action" id="t-go">Tracer</button>
     </div>
-    <div class="grille g2" style="margin-top:16px">
-      <div class="carte">
-        <h2>Explicabilité : consommation (MLP)</h2>
-        <p class="aide">Hausse de l'erreur (points de MAPE) quand on mélange la variable : plus c'est haut, plus le réseau s'en sert</p>
-        <div class="graphe"><canvas id="g-imp-conso"></canvas></div>
-      </div>
-      <div class="carte">
-        <h2>Explicabilité : contamination</h2>
-        <p class="aide">Perte de ROC-AUC quand on mélange la mesure</p>
-        <div class="graphe"><canvas id="g-imp-qualite"></canvas></div>
-      </div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Administration de la base (DBA)</h2>
-      <p class="aide">Dernier traitement quotidien, tables les plus volumineuses, requêtes les plus coûteuses (Query Store), index suggérés, sauvegardes vérifiées</p>
-      <div class="grille g2">
-        <div><h2 style="font-size:13px">Dernier traitement quotidien</h2><table id="t-executions"></table></div>
-        <div><h2 style="font-size:13px">Tables les plus volumineuses</h2><table id="t-admin-tables"></table></div>
-        <div><h2 style="font-size:13px">Requêtes les plus coûteuses (Query Store)</h2><div class="defile" style="max-height:260px"><table id="t-admin-requetes"></table></div></div>
-        <div><h2 style="font-size:13px">Index manquants suggérés · sauvegardes</h2><table id="t-admin-index"></table><div style="height:12px"></div><table id="t-admin-sauvegardes"></table></div>
-      </div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Surveillance de la dérive (MLOps)</h2>
-      <p class="aide">Erreur glissante des 14 derniers jours comparée au 95e centile des erreurs glissantes passées (seuil adaptatif : une saison difficile n'est pas une dérive)</p>
-      <table id="t-derive"></table>
-    </div>
-  </section>
+    <div id="t-chemins"></div>
+  </div>
+  <div class="grille g2" style="margin-top:14px">
+    <div class="carte"><h3>Lots de production qui alimentent le secteur</h3><div class="defile"><table id="t-lots"></table></div></div>
+    <div class="carte"><h3>Pollutions détectées en amont du captage (7 jours avant la production)</h3><div class="defile"><table id="t-pam"></table></div></div>
+    <div class="carte"><h3>Qualité mesurée dans le secteur</h3><div class="defile"><table id="t-qs"></table></div></div>
+    <div class="carte"><h3>Analyses réglementaires au robinet (14 jours)</h3><div class="defile"><table id="t-rob"></table></div></div>
+  </div>
+</section>
 
-  <!-- ======================= SCÉNARIO ======================= -->
-  <section id="scenario">
-    <div class="carte">
-      <h2>Simulateur « et si ? »</h2>
-      <p class="aide">La simulation tourne dans une transaction annulée : la base n'est jamais modifiée, seul le résultat est conservé</p>
-      <div class="formulaire">
-        <div><label>Horizon : <output id="o-jours">180</output> jours</label><input type="range" id="i-jours" min="30" max="365" step="15" value="180"></div>
-        <div><label>Pluie : <output id="o-pluie">60</output> % de la normale</label><input type="range" id="i-pluie" min="0" max="150" step="10" value="60"></div>
-        <div><label>Réchauffement : +<output id="o-temp">1</output> °C</label><input type="range" id="i-temp" min="0" max="4" step="0.5" value="1"></div>
-        <div><label>Économies d'eau : <output id="o-reduc">0</output> %</label><input type="range" id="i-reduc" min="0" max="40" step="5" value="0"></div>
-      </div>
-      <div style="display:flex; gap:10px; margin-top:14px; align-items:center">
-        <input type="text" id="i-nom" value="Scénario tableau de bord" style="max-width:320px" aria-label="Nom du scénario">
-        <button class="btn primaire" id="lancer">▶ Lancer la simulation</button>
-        <span id="etat-scenario" class="note" style="margin:0"></span>
-      </div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Risque de sécheresse (Monte-Carlo)</h2>
-      <p class="aide">Mêmes hypothèses que ci-dessus, répétées avec une météo aléatoire différente à chaque tirage : on obtient une PROBABILITÉ et non un seul futur</p>
-      <div style="display:flex; gap:16px; align-items:end; flex-wrap:wrap">
-        <div style="min-width:240px"><label class="note" style="display:block;margin:0 0 6px">Tirages : <output id="o-tirages">8</output></label><input type="range" id="i-tirages" min="4" max="20" step="2" value="8" style="width:100%;accent-color:var(--accent)"></div>
-        <button class="btn primaire" id="lancer-mc">▶ Lancer la simulation Monte-Carlo</button>
-        <span id="etat-mc" class="note" style="margin:0"></span>
-      </div>
-      <table id="t-montecarlo" style="margin-top:12px"><tr><td class="vide">Probabilité de passer sous le seuil critique, et fourchette du remplissage final</td></tr></table>
-    </div>
-    <div class="grille g32" style="margin-top:16px">
-      <div class="carte"><h2>Trajectoire simulée</h2><p class="aide">% de remplissage, point hebdomadaire</p><div class="graphe haut"><canvas id="g-scenario"></canvas></div></div>
-      <div class="carte"><h2>Résultat par barrage</h2><p class="aide">Jours passés sous le seuil critique et date à laquelle il est franchi</p><table id="t-scenario"><tr><td class="vide">Lancer une simulation</td></tr></table></div>
-    </div>
-  </section>
+<!-- ============================================================ IA -->
+<section class="onglet" id="ia">
+  <div class="carte"><h3>Les 8 modèles et leur comparaison à une référence</h3>
+    <p class="aide">Chaque modèle est évalué sur une période postérieure à son apprentissage, contre une méthode simple. Le verdict est écrit par le programme, y compris quand l'IA ne gagne pas.</p>
+    <div class="defile"><table id="t-ia"></table></div></div>
+  <div class="carte" style="margin-top:14px"><h3>Erreur des prévisions confrontées aux mesures</h3><div class="defile" style="max-height:260px"><table id="t-err"></table></div></div>
+  <div class="carte" style="margin-top:14px"><h3>Graphiques d'évaluation</h3><div class="images" id="ia-images"></div></div>
+</section>
 
-  <!-- ======================= PANNE ======================= -->
-  <section id="panne">
-    <div class="carte">
-      <h2>Impact d'une panne d'ouvrage</h2>
-      <p class="aide">Parcours du graphe hydraulique (CTE récursive ; même résultat par les tables de graphe SQL Server et SHORTEST_PATH) : tout ce qui est situé en aval</p>
-      <div style="display:flex; gap:10px; max-width:520px"><select id="i-ouvrage" aria-label="Ouvrage"></select><button class="btn primaire" id="analyser">Analyser</button></div>
-    </div>
-    <div class="carte" style="margin-top:16px">
-      <h2>Schéma du réseau hydraulique</h2>
-      <p class="aide">Sources → traitement → réservoirs → secteurs et périmètres, par région. Après une analyse, les ouvrages privés d'eau apparaissent en rouge.</p>
-      <div style="display:flex; gap:16px; flex-wrap:wrap; margin-bottom:8px; font-size:12.5px; color:var(--encre-2)">
-        <span><span class="puce" style="background:var(--s1)"></span>Sources (barrages, nappes, dessalement)</span>
-        <span><span class="puce" style="background:var(--s3)"></span>Stations de traitement</span>
-        <span><span class="puce" style="background:var(--s4)"></span>Réservoirs</span>
-        <span><span class="puce" style="background:var(--s2)"></span>Secteurs et périmètres</span>
-        <span><span class="puce" style="background:var(--critique)"></span>Privé d'eau (panne analysée)</span>
-      </div>
-      <div style="overflow-x:auto"><svg id="svg-reseau" role="img" aria-label="Schéma du réseau hydraulique" style="width:100%; min-width:760px"></svg></div>
-    </div>
-    <div class="grille g4" id="tuiles-panne" style="margin-top:16px"></div>
-    <div class="carte" style="margin-top:16px"><table id="t-panne"><tr><td class="vide">Choisir un ouvrage</td></tr></table></div>
-  </section>
+<!-- ============================================================ ALERTES -->
+<section class="onglet" id="alertes">
+  <div class="grille g2">
+    <div class="carte"><h3>Alertes actives</h3><div class="defile" style="max-height:600px"><table id="t-al"></table></div></div>
+    <div class="carte"><h3>Interventions ouvertes</h3><div class="defile" style="max-height:600px"><table id="t-int"></table></div></div>
+  </div>
+</section>
 </main>
 
 <script>
-const $ = s => document.querySelector(s);
-const nf = (v, d = 0) => v == null ? "—" : Number(v).toLocaleString("fr-FR", { maximumFractionDigits: d, minimumFractionDigits: d });
-const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const echap = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const jsonGet = u => fetch(u).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.erreur || r.statusText)));
+const C = { bleu:"#1b7f95", bleu2:"#0b3c5d", orange:"#e39b2e", rouge:"#c4513a", vert:"#4e9a6f", gris:"#7a8794", clair:"#8cc3d1", violet:"#6b5ca5" };
+Chart.defaults.font.family = "Segoe UI, Calibri, sans-serif"; Chart.defaults.font.size = 11.5; Chart.defaults.color = "#5b6b78";
+Chart.defaults.plugins.legend.labels.boxWidth = 12; Chart.defaults.animation = false;
 const graphes = {};
-const charges = new Set();
-
-function statut(niveau) {
-  const m = { Critique: ["critique", "Critique"], Attention: ["attention", "Attention"], Info: ["info", "Info"],
-              CRITIQUE: ["critique", "Critique"], ALERTE: ["attention", "Alerte"], NORMAL: ["bon", "Normal"], PLEIN: ["bon", "Plein"],
-              SUREXPLOITEE: ["serieux", "Surexploitée"], STABLE: ["bon", "Stable"] }[niveau] || ["info", niveau];
-  return `<span class="statut st-${m[0]}"><i aria-hidden="true"></i>${echap(m[1])}</span>`;
+const api = async (url, opts) => { const r = await fetch(url, opts); if (!r.ok) throw new Error(await r.text()); return r.json(); };
+const post = (url, corps) => api(url, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(corps) });
+const f = (v, d=2) => v === null || v === undefined || v === "" ? "—" : (typeof v === "number" ? v.toLocaleString("fr-FR", {maximumFractionDigits:d}) : v);
+const j = s => s ? s.slice(0,10) : "—";
+const echap = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function tableau(id, lignes, colonnes, options={}) {
+  const t = document.getElementById(id);
+  if (!lignes || !lignes.length) { t.innerHTML = `<tr><td class="muet">Aucune donnée.</td></tr>`; return; }
+  const cols = colonnes || Object.keys(lignes[0]).map(k => [k, k]);
+  t.innerHTML = `<tr>${cols.map(c => `<th>${c[1]}</th>`).join("")}</tr>` + lignes.map((l, i) =>
+    `<tr class="${options.clic ? "clic" : ""}" data-i="${i}">${cols.map(c => `<td>${c[2] ? c[2](l[c[0]], l) : echap(f(l[c[0]]))}</td>`).join("")}</tr>`).join("");
+  if (options.clic) t.querySelectorAll("tr.clic").forEach(tr => tr.onclick = () => options.clic(lignes[+tr.dataset.i]));
 }
-function tableau(sel, colonnes, lignes) {
-  const t = $(sel);
-  if (!lignes.length) { t.innerHTML = `<tr><td class="vide">Aucune donnée</td></tr>`; return; }
-  t.innerHTML = "<thead><tr>" + colonnes.map(c => `<th class="${c.n ? "n" : ""}">${c.t}</th>`).join("") + "</tr></thead><tbody>" +
-    lignes.map(l => "<tr>" + colonnes.map(c => `<td class="${c.n ? "n" : ""}">${c.f ? c.f(l) : echap(l[c.k])}</td>`).join("") + "</tr>").join("") + "</tbody>";
-}
-function baseOptions(extra = {}) {
-  const enc = css("--encre-2"), grille = css("--grille"), discret = css("--encre-3");
-  return Object.assign({
-    responsive: true, maintainAspectRatio: false, animation: false,
-    interaction: { mode: "index", intersect: false },
-    plugins: { legend: { labels: { color: enc, boxWidth: 12, boxHeight: 12, usePointStyle: true } },
-               tooltip: { backgroundColor: css("--surface"), titleColor: css("--encre"), bodyColor: enc, borderColor: css("--axe"), borderWidth: 1, padding: 10 } },
-    scales: { x: { grid: { display: false }, ticks: { color: discret, maxTicksLimit: 10 }, border: { color: css("--axe") } },
-              y: { grid: { color: grille }, ticks: { color: discret }, border: { display: false } } }
-  }, extra);
-}
-function dessiner(id, config) {
+function courbe(id, labels, series, opts={}) {
   if (graphes[id]) graphes[id].destroy();
-  graphes[id] = new Chart(document.getElementById(id), config);
+  graphes[id] = new Chart(document.getElementById(id), { type: opts.type || "line",
+    data: { labels, datasets: series.map(s => ({ pointRadius:0, borderWidth:1.6, tension:0.15, spanGaps:true, ...s })) },
+    options: { responsive:true, maintainAspectRatio:false, interaction:{mode:"index", intersect:false},
+      scales: Object.assign({ x:{ ticks:{maxTicksLimit:8}, grid:{display:false} }, y:{ grid:{color:"#eef2f4"}, beginAtZero: !!opts.zero, title:{display:!!opts.y, text:opts.y} } }, opts.scales || {}),
+      plugins: { legend:{ position:"top", align:"start" } } } });
 }
-const SERIES = ["--s1", "--s2", "--s3", "--s4"];
-const ligne = (label, data, i, extra = {}) => Object.assign({ label, data, borderColor: css(SERIES[i]), backgroundColor: css(SERIES[i]),
-  borderWidth: 2, pointRadius: 0, pointHoverRadius: 5, tension: 0.2 }, extra);
-const seuil = (label, x, y) => ({ label, data: x.map(() => y), borderColor: css("--encre-3"), borderWidth: 1, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 0 });
-function grouper(rows, cle) { const g = {}; rows.forEach(r => (g[r[cle]] ??= []).push(r)); return g; }
+const tag = (v, cls) => `<span class="tag ${echap(cls ?? v)}">${echap(f(v))}</span>`;
 
-/* ---------- Vue d'ensemble ---------- */
-async function chargerEnsemble() {
-  const [n, b, a] = await Promise.all([jsonGet("/api/national"), jsonGet("/api/barrages"), jsonGet("/api/alertes")]);
-  $("#date-ref").textContent = "Données au " + new Date(n.date_reference).toLocaleDateString("fr-FR");
-  const part = n.dessalement_jour_m3 / n.consommation_jour_m3 * 100;
-  const tuiles = [
-    ["Remplissage des barrages", nf(n.taux_remplissage_pct, 1) + " %", nf(n.reserve_barrages_mm3) + " Mm³ en réserve"],
-    ["Consommation du jour", nf(n.consommation_jour_m3 / 1e6, 2) + " Mm³", "toutes zones confondues"],
-    ["Eau de mer dessalée", nf(n.dessalement_jour_m3) + " m³", nf(part, 1) + " % de la consommation"],
-    ["Rendement du réseau", nf(n.rendement_reseau_30j_pct, 1) + " %", "objectif 80 % · 30 jours"],
-    ["Conformité sanitaire", nf(n.conformite_qualite_30j_pct, 1) + " %", "analyses conformes · 30 jours"],
-    ["Eaux usées réutilisées", nf(n.reutilisation_eaux_usees_pct, 1) + " %", "du volume épuré · 30 jours"],
-    ["Alertes actives", nf(n.alertes_actives), nf(n.alertes_critiques) + " critiques"],
-    ["Interventions ouvertes", nf(n.interventions_ouvertes), "fuites, qualité, maintenance"]];
-  $("#tuiles").innerHTML = tuiles.map(t => `<div class="carte tuile"><div class="lib">${t[0]}</div><div class="val">${t[1]}</div><div class="det">${t[2]}</div></div>`).join("");
-
-  const g = grouper(b.serie, "barrage"), noms = Object.keys(g), x = g[noms[0]].map(r => new Date(r.date_mesure).toLocaleDateString("fr-FR", { month: "short", year: "2-digit" }));
-  dessiner("g-barrages", { type: "line", data: { labels: x, datasets: [...noms.map((nm, i) => ligne(nm, g[nm].map(r => r.taux), i)),
-    seuil("Seuil d'alerte", x, 40), seuil("Seuil critique", x, 20)] },
-    options: baseOptions({ scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, min: 0, max: 60, ticks: { color: css("--encre-3"), callback: v => v + " %" } } } }) });
-
-  tableau("#t-alertes", [{ t: "Niveau", f: l => statut(l.niveau) }, { t: "Catégorie", f: l => `<span class="chip">${echap(l.categorie)}</span>` },
-    { t: "Message", k: "message" }], a.alertes);
-  tableau("#t-interventions", [{ t: "N°", k: "id_intervention", n: 1 }, { t: "Type", k: "type_intervention" },
-    { t: "Priorité", f: l => statut(l.priorite == 1 ? "Critique" : l.priorite == 2 ? "Attention" : "Info").replace(/Critique|Attention|Info/, l.priorite == 1 ? "Urgente" : l.priorite == 2 ? "Haute" : "Normale") },
-    { t: "Région", k: "region" }, { t: "Lieu", f: l => echap(l.secteur || l.point_controle || "—") },
-    { t: "Pertes estimées", n: 1, f: l => l.volume_perdu_estime_m3 ? nf(l.volume_perdu_estime_m3) + " m³" : "—" }, { t: "Action", k: "description" }], a.interventions);
-  const notifs = await jsonGet("/api/notifications");
-  tableau("#t-notifications", [{ t: "Canal", f: l => `<span class="chip">${echap(l.canal)}</span>` }, { t: "Destinataire", k: "destinataire" },
-    { t: "Niveau", f: l => statut(l.niveau) }, { t: "Statut", k: "statut" }, { t: "Message", k: "message" }], notifs);
-  const t = await jsonGet("/api/tournees");
-  tableau("#t-tournees", [{ t: "Équipe", k: "equipe" }, { t: "Ordre", n: 1, k: "ordre_passage" }, { t: "Type", f: l => `<span class="chip">${echap(l.type_intervention)}</span>` },
-    { t: "Durée", n: 1, f: l => nf(l.heures, 1) + " h" }, { t: "Enjeu", n: 1, f: l => nf(l.valeur_dh) + " DH" }, { t: "Mission", k: "description" }], t);
-}
-
-/* ---------- Ressources ---------- */
-async function chargerRessources() {
-  const [b, n] = await Promise.all([jsonGet("/api/barrages"), jsonGet("/api/nappes")]);
-  const prev = Object.fromEntries(b.previsions.map(p => [p.barrage, p]));
-  tableau("#t-barrages", [{ t: "Barrage", k: "barrage" }, { t: "Région", k: "region" }, { t: "État", f: l => statut(l.etat) },
-    { t: "Remplissage", f: l => `<div style="display:flex;gap:8px;align-items:center"><div class="jauge" style="flex:1"><b style="width:${l.taux_pct}%"></b></div>${nf(l.taux_pct, 1)} %</div>` },
-    { t: "Volume", n: 1, f: l => nf(l.volume_actuel_mm3, 1) + " / " + nf(l.capacite_mm3) + " Mm³" },
-    { t: "Autonomie sans pluie", n: 1, f: l => nf(l.jours_autonomie_sans_pluie) + " j" },
-    { t: "Apport prévu demain (IA)", n: 1, f: l => prev[l.barrage] ? `${nf(prev[l.barrage].valeur, 3)} Mm³ <span class="note">[${nf(prev[l.barrage].borne_basse, 3)} – ${nf(prev[l.barrage].borne_haute, 3)}]</span>` : "—" }], b.etat);
-  const g = grouper(n.serie, "nappe"), noms = Object.keys(g), x = g[noms[0]].map(r => new Date(r.date_mesure).toLocaleDateString("fr-FR", { month: "short", year: "2-digit" }));
-  // base commune : variation du NIVEAU d'eau depuis le premier relevé (négatif = l'eau baisse)
-  dessiner("g-nappes", { type: "line", data: { labels: x, datasets: [...noms.map((nm, i) => ligne(nm, g[nm].map(r => -(r.profondeur_m - g[nm][0].profondeur_m)), i)),
-      seuil("Niveau de départ", x, 0)] },
-    options: baseOptions({ plugins: { ...baseOptions().plugins, tooltip: { ...baseOptions().plugins.tooltip, callbacks: { label: ctx => ` ${ctx.dataset.label} : ${ctx.parsed.y > 0 ? "+" : ""}${nf(ctx.parsed.y, 2)} m` } } },
-      scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, ticks: { color: css("--encre-3"), callback: v => nf(v, 1) + " m" } } } }) });
-  tableau("#t-nappes", [{ t: "Nappe", k: "nappe" }, { t: "État", f: l => statut(l.etat) },
-    { t: "Profondeur", n: 1, f: l => nf(l.profondeur_actuelle_m, 2) + " m" }, { t: "Seuil critique", n: 1, f: l => nf(l.profondeur_critique_m) + " m" },
-    { t: "Tendance", n: 1, f: l => (l.tendance_m_par_an > 0 ? "−" : "+") + nf(Math.abs(l.tendance_m_par_an), 2) + " m/an" },
-    { t: "Années avant le seuil", n: 1, f: l => l.annees_avant_seuil && l.annees_avant_seuil < 500 ? nf(l.annees_avant_seuil, 0) : "—" }], n.etat);
-  const r = await jsonGet("/api/ressources_avancees");
-  tableau("#t-envasement", [{ t: "Barrage", k: "barrage" }, { t: "Mise en service", n: 1, k: "annee_mise_service" },
-    { t: "Capacité perdue", n: 1, f: l => nf(l.capacite_perdue_mm3) + " Mm³" }, { t: "Perte sur 20 ans", n: 1, f: l => nf(l.perte_20_ans_mm3) + " Mm³" },
-    { t: "Moitié de la capacité dans", n: 1, f: l => nf(l.annees_avant_moitie_capacite) + " ans" }], r.envasement);
-  tableau("#t-crues", [{ t: "Barrage", k: "barrage" }, { t: "Aujourd'hui", n: 1, f: l => nf(l.taux_actuel_pct, 1) + " %" },
-    { t: "Projeté à 3 j", n: 1, f: l => nf(l.taux_projete_pct, 1) + " %" }, { t: "Source", f: l => `<span class="chip">${echap(l.source_prevision)}</span>` },
-    { t: "Lâcher préventif", n: 1, f: l => l.lacher_preventif_mm3 > 0 ? statut("Critique").replace("Critique", nf(l.lacher_preventif_mm3, 2) + " Mm³") : "aucun" }], r.crues);
-}
-
-/* ---------- Consommation ---------- */
-async function chargerConso() {
-  const c = await jsonGet("/api/consommation");
-  const g = grouper(c.serie, "type_zone"), types = ["Urbaine", "Agricole", "Industrielle"].filter(t => g[t]);
-  const x = g[types[0]].map(r => new Date(r.date_conso).toLocaleDateString("fr-FR", { day: "2-digit", month: "short" }));
-  dessiner("g-conso", { type: "line", data: { labels: x, datasets: types.map((t, i) => ligne(t, g[t].map(r => r.volume), i)) },
-    options: baseOptions({ plugins: { ...baseOptions().plugins, tooltip: { ...baseOptions().plugins.tooltip, callbacks: { label: ctx => ` ${ctx.dataset.label} : ${nf(ctx.parsed.y)} m³` } } },
-      scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, ticks: { color: css("--encre-3"), callback: v => nf(v / 1000) + " k" } } } }) });
-  tableau("#t-prev-conso", [{ t: "Zone", k: "zone" }, { t: "Usage", k: "type_zone" },
-    { t: "Hier", n: 1, f: l => nf(l.veille) + " m³" }, { t: "Prévu demain", n: 1, f: l => `<b>${nf(l.valeur)} m³</b>` },
-    { t: "Intervalle 90 %", n: 1, f: l => nf(l.borne_basse) + " – " + nf(l.borne_haute) },
-    { t: "Évolution", n: 1, f: l => { const d = (l.valeur / l.veille - 1) * 100; return (d >= 0 ? "+" : "") + nf(d, 1) + " %"; } }], c.previsions);
-}
-
-/* ---------- Réseau ---------- */
-async function chargerReseau() {
-  const s = await jsonGet("/api/secteurs");
-  const p = [...s.performance].sort((a, b) => a.rendement_pct - b.rendement_pct);
-  dessiner("g-rendement", { type: "bar", data: { labels: p.map(r => r.code), datasets: [
-      { label: "Rendement", data: p.map(r => r.rendement_pct), backgroundColor: css("--s1"), borderRadius: 4, borderSkipped: "start", barPercentage: 0.7 },
-      { type: "line", label: "Objectif 80 %", data: p.map(() => 80), borderColor: css("--encre-3"), borderDash: [5, 4], borderWidth: 1, pointRadius: 0 }] },
-    options: baseOptions({ indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: false },
-      scales: { x: { min: 50, max: 100, grid: { color: css("--grille") }, ticks: { color: css("--encre-3"), callback: v => v + " %" } }, y: { grid: { display: false }, ticks: { color: css("--encre-2") } } } }) });
-  const g = grouper(s.scores, "code");
-  const top = Object.keys(g).sort((a, b) => Math.max(...g[b].map(r => r.indice)) - Math.max(...g[a].map(r => r.indice))).slice(0, 3);
-  const x = top.length ? g[top[0]].map(r => new Date(r.date_mesure).toLocaleDateString("fr-FR", { day: "2-digit", month: "short" })) : [];
-  // échelle log : un score nul (aucun écart dans le sens d'une fuite) est affiché au plancher 0,01
-  dessiner("g-anomalies", { type: "line", data: { labels: x, datasets: [...top.map((c, i) => ligne(c, g[c].map(r => Math.max(r.indice, 0.01)), i)), seuil("Seuil de détection", x, 1)] },
-    options: baseOptions({ plugins: { ...baseOptions().plugins, tooltip: { ...baseOptions().plugins.tooltip, callbacks: { label: ctx => ` ${ctx.dataset.label} : ${ctx.parsed.y <= 0.01 ? "< 0,01" : nf(ctx.parsed.y, 2)}` } } },
-      scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, type: "logarithmic", min: 0.01,
-        ticks: { color: css("--encre-3"), callback: v => [0.01, 0.1, 1, 10, 100].includes(+v.toPrecision(1)) && Math.log10(v) % 1 === 0 ? nf(v, v < 1 ? 2 : 0) : "" } } } }) });
-  tableau("#t-secteurs", [{ t: "Secteur", k: "secteur" }, { t: "Rendement", n: 1, f: l => `<span class="${l.rendement_pct < 70 ? "ko" : ""}">${nf(l.rendement_pct, 1)} %</span>` },
-    { t: "Eau non facturée (30 j)", n: 1, f: l => nf(l.eau_non_facturee_m3) + " m³" }, { t: "Perte valorisée", n: 1, f: l => nf(l.perte_valorisee_dh) + " DH" },
-    { t: "Pertes / km / jour", n: 1, f: l => nf(l.pertes_m3_km_jour, 1) + " m³" }, { t: "Débit de nuit vs réf.", n: 1, f: l => (l.ecart_debit_nuit_pct > 0 ? "+" : "") + nf(l.ecart_debit_nuit_pct, 1) + " %" },
-    { t: "Fuites en cours", n: 1, f: l => l.fuites_en_cours ? statut("Critique").replace("Critique", l.fuites_en_cours) : "0" }], s.performance);
-  const iwa = await jsonGet("/api/bilan_iwa");
-  tableau("#t-iwa", [{ t: "Secteur", k: "secteur" }, { t: "Volume entrant", n: 1, f: l => nf(l.volume_entree_m3) + " m³" },
-    { t: "Facturé", n: 1, f: l => nf(l.conso_autorisee_facturee_m3) + " m³" }, { t: "Pertes apparentes", n: 1, f: l => nf(l.pertes_apparentes_m3) + " m³" },
-    { t: "Pertes réelles", n: 1, f: l => nf(l.pertes_reelles_m3) + " m³" }, { t: "L / branchement / jour", n: 1, f: l => nf(l.pertes_reelles_l_branchement_jour) },
-    { t: "ILI", n: 1, f: l => `<b>${nf(l.ili, 2)}</b>` },
-    { t: "Classe", f: l => statut(l.ili <= 4 ? "STABLE" : l.ili <= 8 ? "SUREXPLOITEE" : "CRITIQUE").replace(/Stable|Surexploitée|Critique/, echap(l.classe_ili)) }], iwa);
-}
-
-/* ---------- Qualité ---------- */
-async function chargerQualite() {
-  const q = await jsonGet("/api/qualite");
-  tableau("#t-conformite", [{ t: "Point", k: "point_controle" }, { t: "Type", f: l => `<span class="chip">${echap(l.type_point)}</span>` },
-    { t: "Conformité", n: 1, f: l => `<span class="${l.taux_conformite_pct < 95 ? "ko" : ""}">${nf(l.taux_conformite_pct, 1)} %</span>` },
-    { t: "Non conformes", n: 1, k: "nb_non_conformes" }, { t: "Turbidité moy.", n: 1, f: l => nf(l.turbidite_moy_ntu, 2) + " NTU" },
-    { t: "Chlore moy.", n: 1, f: l => nf(l.chlore_moy_mgl, 2) + " mg/L" }], q.conformite);
-  tableau("#t-risques", [{ t: "Point", k: "nom" }, { t: "Prélèvement", f: l => new Date(l.date_cible).toLocaleDateString("fr-FR") },
-    { t: "Probabilité", f: l => `<div style="display:flex;gap:8px;align-items:center"><div class="jauge" style="flex:1"><b style="width:${l.probabilite * 100}%;background:${l.probabilite >= q.seuil ? css("--critique") : css("--s1")}"></b></div>${nf(l.probabilite * 100, 1)} %</div>` },
-    { t: "Décision", f: l => l.probabilite >= q.seuil ? statut("Critique").replace("Critique", "Rechloration préventive") : statut("Info").replace("Info", "Surveillance") },
-    { t: "Statut labo", f: l => `<span class="chip">${echap(l.statut || "—")}</span>` }], q.risques);
-}
-
-/* ---------- IA ---------- */
-async function chargerIA() {
-  const m = await jsonGet("/api/modeles");
-  const plusBas = mp => /MAE|MAPE/.test(mp);
-  tableau("#t-modeles", [{ t: "Modèle", f: l => `<b>${echap(l.code)}</b><div class="note" style="margin:2px 0 0">${echap(l.architecture)}</div>` },
-    { t: "Problème", k: "tache" }, { t: "Métrique", k: "metrique_principale" },
-    { t: "Réseau", n: 1, f: l => `<b>${nf(l.valeur_modele, 4)}</b>` }, { t: "Référence", f: l => echap(l.reference) }, { t: "Valeur réf.", n: 1, f: l => nf(l.valeur_reference, 4) },
-    { t: "Verdict", f: l => { const gagne = plusBas(l.metrique_principale) ? l.valeur_modele < l.valeur_reference : l.valeur_modele > l.valeur_reference;
-        return `<span class="${gagne ? "ok" : "ko"}">${gagne ? "✓" : "✕"}</span> ${echap(l.verdict)}`; } },
-    { t: "Apprentissage", n: 1, f: l => `${nf(l.nb_app)} ex. · ${nf(l.nb_epoques)} ép. · ${nf(l.duree_s)} s` }], m);
-  const x = await jsonGet("/api/ia/explicabilite");
-  const barres = (id, imp) => {
-    if (!imp) return;
-    const e = Object.entries(imp).sort((a, b) => b[1] - a[1]);
-    dessiner(id, { type: "bar", data: { labels: e.map(v => v[0]), datasets: [{ label: "Importance", data: e.map(v => Math.max(v[1], 0)),
-        backgroundColor: css("--s1"), borderRadius: 4, borderSkipped: "start", barPercentage: 0.7 }] },
-      options: baseOptions({ indexAxis: "y", plugins: { ...baseOptions().plugins, legend: { display: false } }, interaction: { mode: "nearest", axis: "y", intersect: false },
-        scales: { x: { grid: { color: css("--grille") }, ticks: { color: css("--encre-3") } }, y: { grid: { display: false }, ticks: { color: css("--encre-2") } } } }) });
-  };
-  barres("g-imp-conso", x.importance.MLP_CONSO);
-  barres("g-imp-qualite", x.importance.MLP_QUALITE);
-  tableau("#t-derive", [{ t: "Modèle", k: "code" }, { t: "Prévisions vérifiées", n: 1, f: l => nf(l.nb_previsions_verifiees) },
-    { t: "Erreur des 14 derniers jours", n: 1, f: l => nf(l.mape_recente_pct, 2) + " %" }, { t: "Seuil de dérive", n: 1, f: l => nf(l.seuil_derive_pct, 2) + " %" }, { t: "Méthode", f: l => `<span class="chip">${l.methode_seuil === "P95_HISTORIQUE" ? "95e centile historique" : "test × 1,5"}</span>` },
-    { t: "Ratio", n: 1, f: l => "x" + nf(l.ratio, 2) }, { t: "État", f: l => l.etat === "STABLE" ? statut("STABLE") : l.etat === "SURVEILLANCE" ? statut("Attention").replace("Attention", "À surveiller (marge de 10 %)") : statut("Critique").replace("Critique", "Dérive : ré-entraîner") }], x.derive);
-  const ad = await jsonGet("/api/admin");
-  tableau("#t-executions", [{ t: "Étape", k: "etape" }, { t: "Statut", f: l => statut(l.statut === "SUCCES" ? "STABLE" : "Critique").replace(/Stable|Critique/, l.statut === "SUCCES" ? "Succès" : "Échec") },
-    { t: "Durée", n: 1, f: l => nf(l.duree_ms) + " ms" }], [...ad.executions].reverse());
-  tableau("#t-admin-tables", [{ t: "Table", k: "table_nom" }, { t: "Lignes", n: 1, f: l => nf(l.lignes) }, { t: "Taille", n: 1, f: l => nf(l.taille_mo, 1) + " Mo" }], ad.tables);
-  tableau("#t-admin-requetes", [{ t: "Module", f: l => echap(l.module || "(requête ad hoc)") }, { t: "Exécutions", n: 1, f: l => nf(l.executions) },
-    { t: "Durée totale", n: 1, f: l => nf(l.duree_totale_ms) + " ms" }], ad.requetes);
-  tableau("#t-admin-index", [{ t: "Index suggéré sur", k: "table_nom" }, { t: "Colonnes", f: l => echap([l.equality_columns, l.inequality_columns].filter(Boolean).join(", ")) },
-    { t: "Gain estimé", n: 1, f: l => nf(l.gain_estime_pct) + " %" }], ad.index_manquants);
-  tableau("#t-admin-sauvegardes", [{ t: "Sauvegarde", f: l => echap(String(l.fichier).split("\\").pop()) }, { t: "Taille", n: 1, f: l => nf(l.taille_mo, 1) + " Mo" },
-    { t: "Checksum", f: l => l.checksum ? "✓" : "—" }], ad.sauvegardes);
-}
-
-/* ---------- Planification ---------- */
-const fmtJour = d => new Date(d).toLocaleDateString("fr-FR", { weekday: "short", day: "2-digit", month: "short" });
-async function chargerPlanif() {
-  const p = await jsonGet("/api/planification");
-  // éventail : 35 jours de réel puis 7 jours prévus (bande 10-90 % dessinée entre deux séries)
-  const x = [...p.reel.map(r => fmtJour(r.date_conso)), ...p.prevision.map(r => fmtJour(r.date_cible))];
-  const n = p.reel.length, vide = Array(n).fill(null), raccord = Array(n - 1).fill(null);
-  const dernier = p.reel[n - 1]?.volume;
-  dessiner("g-eventail", { type: "line", data: { labels: x, datasets: [
-      ligne("Réel", [...p.reel.map(r => r.volume), ...Array(p.prevision.length).fill(null)], 0),
-      { label: "Bas (q10)", data: [...vide, ...p.prevision.map(r => r.q10)], borderWidth: 0, pointRadius: 0, fill: false },
-      { label: "Intervalle 10-90 %", data: [...vide, ...p.prevision.map(r => r.q90)], borderWidth: 0, pointRadius: 0,
-        backgroundColor: css("--s2") + "30", fill: "-1" },
-      ligne("Médiane prévue", [...raccord, dernier, ...p.prevision.map(r => r.q50)], 1, { pointRadius: 3, borderDash: [4, 3] })] },
-    options: baseOptions({ plugins: { ...baseOptions().plugins, legend: { labels: { color: css("--encre-2"), usePointStyle: true,
-        filter: it => it.text !== "Bas (q10)" } },
-      tooltip: { ...baseOptions().plugins.tooltip, filter: it => it.dataset.label !== "Bas (q10)",
-        callbacks: { label: ctx => ` ${ctx.dataset.label} : ${nf(ctx.parsed.y)} m³` } } },
-      scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, ticks: { color: css("--encre-3"), callback: v => nf(v / 1e6, 2) + " M" } } } }) });
-
-  $("#i-region-plan").innerHTML = p.regions.map(r => `<option value="${echap(r.code)}">${echap(r.nom)}</option>`).join("");
-  $("#i-region-plan").value = "SMA";
-
-  const g = grouper(p.spi.filter(r => r.spi_3_mois != null), "region"), regs = Object.keys(g);
-  const xs = [...new Set(p.spi.map(r => r.date_calcul))].sort().map(d => new Date(d).toLocaleDateString("fr-FR", { month: "short", year: "2-digit" }));
-  const xsBrut = [...new Set(p.spi.map(r => r.date_calcul))].sort();
-  dessiner("g-spi", { type: "line", data: { labels: xs, datasets: [...regs.map((r, i) => ligne(r,
-        xsBrut.map(d => (g[r].find(v => v.date_calcul === d) || {}).spi_3_mois ?? null), i, { spanGaps: true, pointRadius: 3 })),
-      seuil("Sécheresse (-1)", xs, -1), seuil("Sécheresse extrême (-2)", xs, -2)] },
-    options: baseOptions({ scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, suggestedMin: -2.5, suggestedMax: 1.5 } } }) });
-
-  tableau("#t-courbes", [{ t: "Barrage", k: "barrage" }, { t: "Statut", f: l => statut(l.statut === "CONFORME" ? "NORMAL" : "ALERTE").replace(/Normal|Alerte/, l.statut === "CONFORME" ? "Conforme" : "Sous la courbe") },
-    { t: "Remplissage", n: 1, f: l => nf(l.taux_pct, 1) + " %" }, { t: "Courbe du mois", n: 1, f: l => nf(l.taux_cible_pct, 0) + " %" },
-    { t: "Écart", n: 1, f: l => `<span class="${l.ecart_points < 0 ? "ko" : ""}">${l.ecart_points > 0 ? "+" : ""}${nf(l.ecart_points, 1)} pts (${nf(l.ecart_mm3, 1)} Mm³)</span>` }], p.courbes);
-  tableau("#t-transferts", [{ t: "De", k: "source" }, { t: "Vers", k: "cible" }, { t: "Volume", n: 1, f: l => nf(l.volume_mm3, 2) + " Mm³" },
-    { t: "Durée", n: 1, f: l => l.nb_jours + " j" }, { t: "Énergie", n: 1, f: l => nf(l.energie_mwh) + " MWh" }, { t: "Statut", f: l => `<span class="chip">${echap(l.statut)}</span>` }], p.transferts);
-}
-document.querySelectorAll("#planif button[data-q]").forEach(b => b.addEventListener("click", async () => {
-  try {
-    const r = await fetch("/api/plan_hebdo", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ region: $("#i-region-plan").value, quantile: b.dataset.q }) }).then(x => x.ok ? x.json() : x.json().then(e => Promise.reject(e.erreur)));
-    tableau("#t-plan-hebdo", [{ t: "Jour", f: l => l.date_cible ? fmtJour(l.date_cible) : "" }, { t: `Besoin prévu (${b.dataset.q})`, n: 1, f: l => l.besoin_m3 == null ? "" : nf(l.besoin_m3) + " m³" },
-      { t: "Eau de mer à produire", n: 1, f: l => `<b>${nf(l.dessalement_m3)} m³</b>` }, { t: "Coût", n: 1, f: l => nf(l.cout_dh) + " DH" }],
-      [...r.jours, { date_cible: null, besoin_m3: null, dessalement_m3: r.total.dessalement_semaine_m3, cout_dh: r.total.cout_semaine_dh }]);
-    const lignes = $("#t-plan-hebdo").querySelectorAll("tbody tr"); lignes[lignes.length - 1].firstChild.innerHTML = "<b>Semaine</b>";
-  } catch (e) { $("#t-plan-hebdo").innerHTML = `<tr><td class="vide">Erreur : ${echap(e)}</td></tr>`; }
-}));
-
-/* ---------- Agriculture et énergie ---------- */
-async function chargerAgri() {
-  const a = await jsonGet("/api/agriculture");
-  const besoin = a.besoins.reduce((s, r) => s + (r.besoin_brut_m3 || 0), 0), distrib = a.besoins.reduce((s, r) => s + (r.distribue_m3 || 0), 0);
-  const eco = a.besoins.reduce((s, r) => s + (r.economie_goutte_a_goutte_m3 || 0), 0), co2 = a.energie.reduce((s, r) => s + (r.co2_tonnes || 0), 0);
-  $("#tuiles-agri").innerHTML = [["Besoin théorique des cultures", nf(besoin / 1e6, 0) + " Mm³", "12 derniers mois, méthode FAO-56"],
-    ["Volume distribué à l'irrigation", nf(distrib / 1e6, 0) + " Mm³", nf(distrib / besoin * 100, 0) + " % du besoin"],
-    ["Économie par le goutte-à-goutte", nf(eco / 1e6, 0) + " Mm³/an", "si les périmètres gravitaires étaient convertis"],
-    ["CO₂ de l'approvisionnement", nf(co2) + " t", "30 derniers jours (facteurs indicatifs)"]]
-    .map(t => `<div class="carte tuile"><div class="lib">${t[0]}</div><div class="val">${t[1]}</div><div class="det">${t[2]}</div></div>`).join("");
-  const g = grouper(a.mensuel, "zone"), zones = Object.keys(g);
-  const x = g[zones[0]].map(r => new Date(r.debut).toLocaleDateString("fr-FR", { month: "short", year: "2-digit" }));
-  dessiner("g-irrigation", { type: "line", data: { labels: x, datasets: [...zones.map((z, i) => ligne(z.replace("Périmètre irrigué ", ""),
-      g[z].map(r => r.besoin_brut_m3 ? r.distribue_m3 / r.besoin_brut_m3 * 100 : null), i, { pointRadius: 3 })), seuil("Besoin couvert (100 %)", x, 100)] },
-    options: baseOptions({ scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, suggestedMin: 0, ticks: { color: css("--encre-3"), callback: v => v + " %" } } } }) });
-  tableau("#t-irrigation", [{ t: "Périmètre", f: l => echap(l.zone.replace("Périmètre irrigué ", "")) }, { t: "Culture", f: l => `<span class="chip">${echap(l.culture_principale)}</span>` },
-    { t: "Efficience", n: 1, f: l => nf(l.efficience_irrigation * 100) + " %" }, { t: "Satisfaction", n: 1, f: l => `<span class="${l.taux_satisfaction_pct > 115 || l.taux_satisfaction_pct < 70 ? "ko" : ""}">${nf(l.taux_satisfaction_pct)} %</span>` },
-    { t: "Économie goutte-à-goutte", n: 1, f: l => l.economie_goutte_a_goutte_m3 ? nf(l.economie_goutte_a_goutte_m3 / 1e6, 1) + " Mm³" : "déjà équipé" }], a.besoins);
-  tableau("#t-energie", [{ t: "Filière", k: "filiere" }, { t: "Ouvrage", k: "ouvrage" }, { t: "Volume", n: 1, f: l => nf(l.volume_m3 / 1e6, 2) + " Mm³" },
-    { t: "Énergie", n: 1, f: l => nf(l.energie_kwh / 1000) + " MWh" }, { t: "Renouvelable", n: 1, f: l => nf(l.part_renouvelable_pct) + " %" },
-    { t: "CO₂", n: 1, f: l => nf(l.co2_tonnes) + " t" }, { t: "kg CO₂ / m³", n: 1, f: l => nf(l.kg_co2_par_m3, 3) }], a.energie);
-  const regions = (await jsonGet("/api/planification")).regions;
-  $("#i-region-mix").innerHTML = regions.map(r => `<option value="${echap(r.code)}">${echap(r.nom)}</option>`).join("");
-  $("#i-region-mix").value = "SMA";
-  await chargerMix();
-}
-async function chargerMix() {
-  const m = await jsonGet("/api/mix/" + encodeURIComponent($("#i-region-mix").value));
-  tableau("#t-mix", [{ t: "Source", k: "source" }, { t: "Type", f: l => `<span class="chip">${echap(l.type_source)}</span>` }, { t: "Coût", n: 1, f: l => nf(l.cout_dh_m3, 2) + " DH/m³" },
-    { t: "Disponible durablement", n: 1, f: l => nf(l.disponible_soutenable_m3) + " m³/j" }, { t: "→ eau potable", n: 1, f: l => nf(l.vers_eau_potable_m3) },
-    { t: "→ irrigation", n: 1, f: l => nf(l.vers_irrigation_m3) }, { t: "Coût du jour", n: 1, f: l => nf(l.cout_dh) + " DH" }], m.sources);
-  const s = m.synthese;
-  $("#mix-synthese").innerHTML = s.date_analyse ? `Demande du ${new Date(s.date_analyse).toLocaleDateString("fr-FR")} : ${nf(s.demande_potable_m3)} m³ d'eau potable et ${nf(s.demande_irrigation_m3)} m³ d'irrigation.
-    Coût du mix durable : <b>${nf(s.cout_optimal_dh)} DH</b> contre ${nf(s.cout_mix_actuel_dh)} DH pour le mix réel. Déficit d'irrigation soutenable : ${nf(s.deficit_irrigation_soutenable_m3)} m³. ${echap(s.diagnostic)}` : "";
-}
-$("#i-region-mix").addEventListener("change", chargerMix);
-
-/* ---------- Abonnés et compteurs ---------- */
-const LIB_ANOMALIE = { COMPTEUR_BLOQUE: "Compteur bloqué", FRAUDE: "Fraude probable", FUITE_APRES_COMPTEUR: "Fuite après compteur", ATYPIQUE: "Profil atypique" };
-async function chargerAbonnes() {
-  const a = await jsonGet("/api/abonnes");
-  const enjeu = a.synthese.reduce((s, r) => s + (r.enjeu_dh || 0), 0), nb = a.synthese.reduce((s, r) => s + r.nb, 0);
-  $("#tuiles-abonnes").innerHTML = [["Compteurs suspects", nf(nb), "sur 2 700 abonnés analysés"], ["Enjeu financier", nf(enjeu) + " DH", "par an, si confirmé"],
-    ["Contrôles ouverts", nf(a.controles_ouverts), "priorisés par enjeu"], ["Efficacité du classement", (a.controles_95 ? nf(a.controles_95) : "—") + " contrôles", "pour trouver 95 % des anomalies (test)"]]
-    .map(t => `<div class="carte tuile"><div class="lib">${t[0]}</div><div class="val">${t[1]}</div><div class="det">${t[2]}</div></div>`).join("");
-  tableau("#t-suspects", [{ t: "Rang", n: 1, k: "rang_priorite" }, { t: "Contrat", k: "numero_contrat" }, { t: "Type", k: "type_abonne" }, { t: "Secteur", k: "secteur" },
-    { t: "Anomalie probable", f: l => statut(l.anomalie_probable === "FUITE_APRES_COMPTEUR" ? "Attention" : "Critique").replace(/Attention|Critique/, LIB_ANOMALIE[l.anomalie_probable] || l.anomalie_probable) },
-    { t: "Enjeu", n: 1, f: l => nf(l.perte_estimee_dh) + " DH/an" }, { t: "Intensité", n: 1, f: l => "x" + nf(l.intensite, 1) }], a.suspects);
-  tableau("#t-segments", [{ t: "Segment", f: (l) => "Segment " + (+l.id + 1) }, { t: "Abonnés", n: 1, f: l => nf(l.abonnes) },
-    { t: "Conso. moyenne", n: 1, f: l => nf(l.conso_moyenne_m3_mois, 1) + " m³/mois" }, { t: "Été / hiver", n: 1, f: l => "x" + nf(l.amplitude_saisonniere, 2) }],
-    Object.entries(a.segments).map(([id, s]) => ({ id, ...s })));
-  tableau("#t-types-anomalies", [{ t: "Anomalie", f: l => LIB_ANOMALIE[l.anomalie_probable] || l.anomalie_probable }, { t: "Abonnés", n: 1, k: "nb" },
-    { t: "Enjeu", n: 1, f: l => nf(l.enjeu_dh) + " DH/an" }], a.synthese);
-}
-
-/* ---------- Simulateur ---------- */
-["jours", "pluie", "temp", "reduc"].forEach(k => $(`#i-${k}`).addEventListener("input", e => $(`#o-${k}`).textContent = e.target.value));
-$("#lancer").addEventListener("click", async () => {
-  const corps = { nom: $("#i-nom").value, nb_jours: +$("#i-jours").value, facteur_pluie: $("#i-pluie").value / 100,
-                  delta_temp: +$("#i-temp").value, reduction_conso_pct: +$("#i-reduc").value };
-  $("#lancer").disabled = true; $("#etat-scenario").textContent = "Simulation en cours…";
-  const t0 = performance.now();
-  try {
-    const r = await fetch("/api/scenario", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps) })
-                    .then(x => x.ok ? x.json() : x.json().then(e => Promise.reject(e.erreur)));
-    const g = grouper(r.trajectoire, "barrage"), noms = Object.keys(g), x = g[noms[0]].map(p => new Date(p.date_mesure).toLocaleDateString("fr-FR", { day: "2-digit", month: "short" }));
-    dessiner("g-scenario", { type: "line", data: { labels: x, datasets: [...noms.map((n, i) => ligne(n, g[n].map(p => p.taux_pct), i)), seuil("Seuil critique", x, 20)] },
-      options: baseOptions({ scales: { ...baseOptions().scales, y: { ...baseOptions().scales.y, min: 0, ticks: { color: css("--encre-3"), callback: v => v + " %" } } } }) });
-    tableau("#t-scenario", [{ t: "Barrage", k: "barrage" }, { t: "Départ", n: 1, f: l => nf(l.taux_initial_pct, 1) + " %" },
-      { t: "Arrivée", n: 1, f: l => nf(l.taux_final_pct, 1) + " %" }, { t: "Jours critiques", n: 1, f: l => `<span class="${l.jours_sous_critique ? "ko" : ""}">${l.jours_sous_critique}</span>` },
-      { t: "Seuil franchi le", f: l => l.date_seuil_critique ? new Date(l.date_seuil_critique).toLocaleDateString("fr-FR") : "—" }], r.resultats);
-    $("#etat-scenario").textContent = `Terminé en ${nf((performance.now() - t0) / 1000, 1)} s — la base n'a pas été modifiée.`;
-  } catch (e) { $("#etat-scenario").textContent = "Erreur : " + e; }
-  $("#lancer").disabled = false;
+/* ------------------------------------------------------------ navigation */
+const charge = {};
+document.querySelectorAll("#nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#nav button").forEach(x => x.classList.toggle("actif", x === b));
+  document.querySelectorAll(".onglet").forEach(o => o.classList.toggle("actif", o.id === b.dataset.o));
+  if (!charge[b.dataset.o]) { charge[b.dataset.o] = true; (CHARGEURS[b.dataset.o] || (()=>{}))(); }
+  history.replaceState(null, "", "#" + b.dataset.o);          // onglet adressable : /#station, /#pollutions…
 });
 
-$("#i-tirages").addEventListener("input", e => $("#o-tirages").textContent = e.target.value);
-$("#lancer-mc").addEventListener("click", async () => {
-  const corps = { nb_tirages: +$("#i-tirages").value, nb_jours: +$("#i-jours").value, facteur_pluie: $("#i-pluie").value / 100, delta_temp: +$("#i-temp").value };
-  $("#lancer-mc").disabled = true; $("#etat-mc").textContent = `${corps.nb_tirages} simulations en cours (environ ${Math.round(corps.nb_tirages * corps.nb_jours / 55)} s)…`;
-  const t0 = performance.now();
-  try {
-    const r = await fetch("/api/montecarlo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps) })
-                    .then(x => x.ok ? x.json() : x.json().then(e => Promise.reject(e.erreur)));
-    tableau("#t-montecarlo", [{ t: "Barrage", k: "barrage" }, { t: "Tirages", n: 1, k: "nb_tirages" },
-      { t: "Probabilité de passer sous le seuil critique", n: 1, f: l => `<span class="${l.prob_sous_critique_pct >= 50 ? "ko" : ""}"><b>${nf(l.prob_sous_critique_pct)} %</b></span>` },
-      { t: "Remplissage final (10e – 50e – 90e centile)", n: 1, f: l => `${nf(l.taux_final_p10, 1)} – <b>${nf(l.taux_final_p50, 1)}</b> – ${nf(l.taux_final_p90, 1)} %` },
-      { t: "Jours critiques (moyenne)", n: 1, f: l => nf(l.jours_critiques_moyens, 0) }], r.resultats);
-    $("#etat-mc").textContent = `Terminé en ${nf((performance.now() - t0) / 1000, 0)} s — base inchangée (chaque tirage est annulé).`;
-  } catch (e) { $("#etat-mc").textContent = "Erreur : " + e; }
-  $("#lancer-mc").disabled = false;
-});
-
-/* ---------- Schéma du réseau (SVG) ---------- */
-let GRAPHE = null;
-const COUCHE = { BARRAGE: 0, NAPPE: 0, DESSALEMENT: 0, STATION_TRAITEMENT: 1, RESERVOIR: 2, SECTEUR: 3, PERIMETRE_IRRIGUE: 3, ZONE_INDUSTRIELLE: 3 };
-const COULEUR_COUCHE = ["--s1", "--s3", "--s4", "--s2"];
-function dessinerGraphe(impactes = new Set(), enPanne = null) {
-  if (!GRAPHE) return;
-  const svg = $("#svg-reseau"), L = 1100, colX = [30, 330, 560, 790], pas = 30;
-  const regions = [...new Set(GRAPHE.noeuds.map(n => n.region))];
-  const pos = {}; let y = 30, html = "";
-  regions.forEach(r => {
-    const parCouche = [[], [], [], []];
-    GRAPHE.noeuds.filter(n => n.region === r).forEach(n => parCouche[COUCHE[n.type_ouvrage]].push(n));
-    const hauteur = Math.max(...parCouche.map(c => c.length)) * pas;
-    html += `<text x="0" y="${y - 12}" font-size="12" font-weight="600" fill="${css("--encre-2")}">${echap(r)}</text>`;
-    parCouche.forEach((c, k) => c.forEach((n, i) => { pos[n.code] = { x: colX[k], y: y + i * pas + (hauteur - c.length * pas) / 2 + pas / 2, n, k }; }));
-    y += hauteur + 40;
-  });
-  GRAPHE.liens.forEach(l => {
-    const a = pos[l.amont], b = pos[l.aval]; if (!a || !b) return;
-    const touche = impactes.has(l.aval) && (impactes.has(l.amont) || l.amont === enPanne);
-    const mx = (a.x + b.x) / 2;
-    html += `<path d="M${a.x + 7},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.x - 7},${b.y}" fill="none" stroke="${touche ? css("--critique") : css("--axe")}" stroke-width="${touche ? 2 : 1.2}"/>`;
-  });
-  Object.values(pos).forEach(({ x, y, n, k }) => {
-    const imp = impactes.has(n.code), panne = n.code === enPanne;
-    html += `<g><title>${echap(n.nom)}${n.population_desservie ? " — " + nf(n.population_desservie) + " habitants" : ""}</title>
-      <circle cx="${x}" cy="${y}" r="7" fill="${imp ? css("--critique") : css(COULEUR_COUCHE[k])}" stroke="${panne ? css("--encre") : css("--surface")}" stroke-width="${panne ? 3 : 2}"/>
-      <text x="${x + 12}" y="${y + 4}" font-size="11.5" fill="${imp || panne ? css("--encre") : css("--encre-2")}" font-weight="${imp || panne ? 600 : 400}" stroke="${css("--surface")}" stroke-width="4" paint-order="stroke">${echap(n.code)}</text></g>`;
-  });
-  svg.setAttribute("viewBox", `0 0 ${L} ${y}`);
-  svg.innerHTML = html;
+/* ------------------------------------------------------------ vue d'ensemble */
+let AUJ = null, POINTS = [];
+async function ensemble() {
+  const s = await api("/api/synthese"); const k = s.kpi; AUJ = k.aujourd_hui;
+  document.getElementById("date-jour").textContent = "Données au " + new Date(AUJ).toLocaleDateString("fr-FR");
+  const cartes = [
+    [k.sondes + " / " + k.points, "sondes en continu / points suivis"], [k.alertes_actives, "alertes actives (" + k.alertes_critiques + " critiques)", k.alertes_critiques ? "alerte" : ""],
+    [k.incidents_30j, "incidents de pollution (30 j)"], [f(k.lots_conformes_30j_pct, 1) + " %", "lots d'eau produite conformes (30 j)", "ok"],
+    [f(k.cout_dh_m3_30j, 3), "coût de production DH/m³ (30 j)"], [k.equipements_a_surveiller, "équipements à surveiller", k.equipements_a_surveiller ? "alerte" : "ok"]];
+  document.getElementById("kpis").innerHTML = cartes.map(c => `<div class="carte kpi ${c[2]||""}"><div class="v">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("");
+  document.getElementById("b-al").textContent = k.alertes_actives; document.getElementById("b-inc").textContent = k.incidents_30j;
+  document.getElementById("b-eq").textContent = k.equipements_a_surveiller || "";
+  const p = s.detection;
+  document.getElementById("perf").innerHTML = [[f(p.rappel_pct,1)+" %","événements détectés"],[f(p.precision_pct,1)+" %","incidents réels (précision)"],
+    [f(p.delai_moyen_j,1)+" j","délai moyen de détection"],[f(p.tracage_correct_pct,1)+" %","source correctement tracée"]]
+    .map(c => `<div class="kpi"><div class="v">${c[0]}</div><div class="l">${c[1]}</div></div>`).join("");
+  const cats = [...new Set(s.alertes_90j.map(a => a.categorie))];
+  const niv = n => cats.map(c => (s.alertes_90j.find(a => a.categorie === c && a.niveau === n) || {}).n || 0);
+  courbe("g-alertes", cats, [{label:"Critique", data:niv("Critique"), backgroundColor:C.rouge}, {label:"Attention", data:niv("Attention"), backgroundColor:C.orange},
+    {label:"Information", data:niv("Information"), backgroundColor:C.clair}], {type:"bar", scales:{x:{stacked:true, grid:{display:false}}, y:{stacked:true}}});
+  dessinerCarte(await api("/api/carte"));
+}
+function dessinerCarte(d) {
+  POINTS = d.points; const svg = document.getElementById("carte");
+  const X = pk => 60 + pk * 3.6, Y = 150; let h = "";
+  h += `<path d="M ${X(-5)} ${Y} L ${X(188)} ${Y}" stroke="${C.clair}" stroke-width="10" fill="none" stroke-linecap="round"/>`;
+  h += `<ellipse cx="${X(196)}" cy="${Y}" rx="36" ry="22" fill="${C.clair}"/>`;   // le libellé RET-SURFACE nomme déjà la retenue
+  h += `<text x="${X(0)}" y="${Y+52}" font-size="11" fill="${C.gris}">Oued (PK 0 → 200 km)</text>`;
+  d.sources.forEach((s, i) => { const x = X(s.pk_km), y = 60 - (i % 2) * 26;
+    h += `<line x1="${x}" y1="${y+8}" x2="${x}" y2="${Y-8}" stroke="${C.gris}" stroke-dasharray="3 3"/>`;
+    h += `<rect x="${x-7}" y="${y-7}" width="14" height="14" rx="3" fill="${C.orange}"><title>${echap(s.nom)} — ${s.incidents} incidents</title></rect>`;
+    h += `<text x="${x}" y="${y-12}" text-anchor="middle" font-size="10.5" fill="${C.bleu2}">${echap(s.code)}</text>`; });
+  const couleur = p => p.niveau_max === 3 ? C.rouge : p.niveau_max === 2 ? C.orange : C.vert;
+  d.points.filter(p => p.pk_km !== null).forEach((p, i) => { const x = X(p.pk_km);
+    h += `<circle cx="${x}" cy="${Y}" r="${p.sonde_continue ? 9 : 6}" fill="${couleur(p)}" stroke="#fff" stroke-width="2"><title>${echap(p.nom)} — turbidité ${f(p.turbidite_ntu,1)} NTU, NH4 ${f(p.ammonium_mg_l,2)} mg/L, ${p.alertes_ouvertes} alertes</title></circle>`;
+    h += `<text x="${x}" y="${Y + 26 + (i % 2) * 13}" text-anchor="middle" font-size="10" fill="${C.bleu2}">${echap(p.code)}</text>`; });
+  // chaîne de production et de distribution
+  const box = (x, y, t, sub, c) => `<rect x="${x}" y="${y}" width="104" height="34" rx="6" fill="${c}" opacity=".95"/><text x="${x+52}" y="${y+15}" text-anchor="middle" font-size="11" fill="#fff" font-weight="600">${t}</text><text x="${x+52}" y="${y+28}" text-anchor="middle" font-size="9.5" fill="#fff">${sub}</text>`;
+  h += `<line x1="${X(200)+30}" y1="${Y}" x2="900" y2="${Y-45}" stroke="${C.bleu}" stroke-width="2"/>`;
+  h += box(900, Y-62, "ST-OER", "surface", C.bleu2) + box(900, Y+30, "ST-NAP", "nappe (forages)", C.bleu2);
+  h += box(1040, Y-90, "R-NORD", "SECT-A · SECT-B", C.bleu) + box(1040, Y+10, "R-SUD", "SECT-C · SECT-D", C.bleu);
+  h += `<path d="M 1004 ${Y-45} L 1040 ${Y-73} M 1004 ${Y-45} L 1040 ${Y+27} M 1004 ${Y+47} L 1040 ${Y+27}" stroke="${C.gris}" stroke-width="1.5" fill="none"/>`;
+  h += `<text x="1022" y="${Y-62}" font-size="9" fill="${C.gris}">100 %</text><text x="1008" y="${Y-5}" font-size="9" fill="${C.gris}">60 %</text><text x="1008" y="${Y+52}" font-size="9" fill="${C.gris}">40 %</text>`;
+  h += `<g font-size="10.5" fill="${C.gris}"><circle cx="70" cy="282" r="6" fill="${C.vert}"/><text x="82" y="286">normal</text><circle cx="150" cy="282" r="6" fill="${C.orange}"/><text x="162" y="286">attention</text><circle cx="240" cy="282" r="6" fill="${C.rouge}"/><text x="252" y="286">critique</text><rect x="320" y="276" width="12" height="12" rx="3" fill="${C.orange}"/><text x="338" y="286">source de pollution</text></g>`;
+  svg.innerHTML = h;
+  const opts = d.points.filter(p => p.sonde_continue).map(p => `<option>${p.code}</option>`).join("");
+  document.getElementById("s-point").innerHTML = opts; document.getElementById("s-point").value = "OER-AVAL-INDUS";
+  document.getElementById("m-point").innerHTML = opts; document.getElementById("m-point").value = "OER-AVAL-VILLE";
 }
 
-/* ---------- Panne ---------- */
-async function chargerPanne() {
-  GRAPHE = await jsonGet("/api/graphe");
-  dessinerGraphe();
-  const o = await jsonGet("/api/ouvrages");
-  $("#i-ouvrage").innerHTML = o.map(x => `<option value="${echap(x.code)}">${echap(x.type_ouvrage)} — ${echap(x.nom)}</option>`).join("");
-  $("#i-ouvrage").value = "ST-CASA";
-  $("#analyser").click();                         // exemple affiché d'emblée
+/* ------------------------------------------------------------ surveillance */
+async function surveillance() {
+  const p = document.getElementById("s-point").value, n = document.getElementById("s-jours").value;
+  const d = await api(`/api/sondes?point=${encodeURIComponent(p)}&jours=${n}`);
+  const x = d.serie.map(r => j(r.date_mesure)), v = k => d.serie.map(r => r[k]);
+  courbe("g-s1", x, [{label:"Turbidité (NTU)", data:v("turbidite_ntu"), borderColor:C.orange}, {label:"COT (mg/L)", data:v("cot_mg_l"), borderColor:C.bleu2, yAxisID:"y2"}],
+    {scales:{y2:{position:"right", grid:{display:false}}}});
+  courbe("g-s2", x, [{label:"Ammonium (mg/L)", data:v("ammonium_mg_l"), borderColor:C.rouge}, {label:"Nitrates (mg/L)", data:v("nitrates_mg_l"), borderColor:C.vert},
+    {label:"Conductivité (µS/cm)", data:v("conductivite_us"), borderColor:C.gris, yAxisID:"y2"}], {scales:{y2:{position:"right", grid:{display:false}}}});
+  courbe("g-s3", x, [{label:"Oxygène (mg/L)", data:v("oxygene_mg_l"), borderColor:C.bleu}, {label:"pH", data:v("ph"), borderColor:C.violet, yAxisID:"y2"}],
+    {scales:{y2:{position:"right", grid:{display:false}}}});
+  const sc = Object.fromEntries(d.scores.map(r => [j(r.date_score), r.score_relatif]));
+  courbe("g-s4", x, [{label:"Score / seuil", data:x.map(t => sc[t] ?? null), borderColor:C.bleu2, backgroundColor:"rgba(11,60,93,.08)", fill:true},
+    {label:"Seuil", data:x.map(() => 1), borderColor:C.rouge, borderDash:[5,4], borderWidth:1}], {zero:true});
+  const r = await api(`/api/rapport_point?point=${encodeURIComponent(p)}`);
+  document.getElementById("ccme").innerHTML = r.ccme && r.ccme.indice !== null && r.ccme.indice !== undefined
+    ? `Indice CCME : <b>${f(r.ccme.indice,1)}</b> / 100 — ${echap(r.ccme.categorie || "")} (${f(r.ccme.nb_analyses,0)} analyses ; F1 ${f(r.ccme.F1,0)} % paramètres en dépassement, F2 ${f(r.ccme.F2,0)} % analyses)` : "Pas d'analyses de laboratoire sur la période.";
+  tableau("t-ccme", r.parametres, [["parametre","Paramètre"],["nom_parametre","Nom"],["unite","Unité"],["n","n"],["moyenne","Moyenne"],["p90","P90"],["maximum","Max"],["pct_non_conforme","% non conf."],["pire_classe","Pire classe"]]);
 }
-$("#analyser").addEventListener("click", async () => {
-  const r = await jsonGet("/api/impact/" + encodeURIComponent($("#i-ouvrage").value));
-  const s = r.synthese || {};
-  $("#tuiles-panne").innerHTML = [["Ouvrages touchés", nf(s.ouvrages_touches)], ["Secteurs privés d'eau", nf(s.secteurs_touches)],
-    ["Habitants concernés", nf(s.habitants_touches)], ["Avec une source de secours", nf(s.ouvrages_avec_secours)]]
-    .map(t => `<div class="carte tuile"><div class="lib">${t[0]}</div><div class="val">${t[1]}</div></div>`).join("");
-  dessinerGraphe(new Set(r.detail.map(d => d.code)), $("#i-ouvrage").value);
-  tableau("#t-panne", [{ t: "Niveau", n: 1, k: "niveau" }, { t: "Ouvrage", k: "nom" }, { t: "Type", f: l => `<span class="chip">${echap(l.type_ouvrage)}</span>` },
-    { t: "Habitants", n: 1, f: l => nf(l.population_desservie) }, { t: "Secours", k: "secours" }, { t: "Chemin hydraulique", f: l => `<code>${echap(l.chemin)}</code>` }], r.detail);
-});
+async function validation() {
+  tableau("t-valid", await api("/api/validation_sondes"), [["point","Point"],["parametre","Param."],["nb_paires","Paires"],["moyenne_sonde","Sonde"],["moyenne_labo","Labo"],
+    ["biais_pct","Biais %"],["correlation","r"],["verdict","Verdict", v => tag(v, v === "VALIDE" ? "ok" : "ko")]]);
+}
 
-/* ---------- Navigation, thème ---------- */
-const chargeurs = { ensemble: chargerEnsemble, ressources: chargerRessources, conso: chargerConso, planif: chargerPlanif, agri: chargerAgri, abonnes: chargerAbonnes, reseau: chargerReseau,
-                    qualite: chargerQualite, ia: chargerIA, scenario: async () => {}, panne: chargerPanne };
-function ouvrir(id, forcer = false) {
-  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.onglet === id));
-  document.querySelectorAll("section").forEach(s => s.classList.toggle("actif", s.id === id));
-  if (forcer || !charges.has(id)) { charges.add(id); chargeurs[id]().catch(e => console.error(e)); }
-  try { localStorage.setItem("sigie-onglet", id); } catch (e) {}
+/* ------------------------------------------------------------ pollutions */
+async function pollutions() {
+  const d = await api("/api/incidents");
+  tableau("t-inc", d.incidents, [["date_detection","Date", j],["point","Point"],["origine_detection","Détection", v => tag(v)],["score","Score"],
+    ["source_presumee","Source présumée"],["methode_tracage","Méthode"],["confiance","Confiance"],["source_reelle","Réelle"],
+    ["tracage_correct","Correct", v => v === null ? "—" : tag(v ? "oui" : "non", v ? "ok" : "ko")]], {clic: detailIncident});
+  carteContamination();
 }
-document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => ouvrir(b.dataset.onglet)));
-$("#rafraichir").addEventListener("click", () => { charges.clear(); ouvrir(document.querySelector("section.actif").id, true); });
-$("#theme").addEventListener("click", () => {
-  const sombre = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-  document.documentElement.dataset.theme = sombre ? "light" : "dark";
-  try { localStorage.setItem("sigie-theme", document.documentElement.dataset.theme); } catch (e) {}
-  charges.clear(); ouvrir(document.querySelector("section.actif").id, true);
-});
-try { const t = localStorage.getItem("sigie-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
-chargerEnsemble().catch(e => console.error(e)); charges.add("ensemble");
-let initial = "ensemble"; try { initial = localStorage.getItem("sigie-onglet") || "ensemble"; } catch (e) {}
-if (location.hash && chargeurs[location.hash.slice(1)]) initial = location.hash.slice(1);   // lien direct : /#reseau
-if (initial !== "ensemble") ouvrir(initial);
+async function detailIncident(i) {
+  const d = await api("/api/incident/" + i.id_incident);
+  document.getElementById("inc-titre").textContent = `Incident n° ${i.id_incident} — ${i.point}, ${j(i.date_detection)}`;
+  let sig = {}; try { sig = JSON.parse(d.incident.signature_observee || "{}"); } catch (e) {}
+  document.getElementById("inc-detail").innerHTML =
+    `<p>Empreinte observée (écart au comportement normal) : ${Object.entries(sig).map(([k,v]) => `<b>${k}</b> ${f(v,2)}`).join(" · ") || "—"}</p>
+     <table><tr><th>Point aval</th><th>Arrivée prévue</th><th>Atténuation</th></tr>${d.propagation.map(p => `<tr><td>${echap(p.point)}</td><td>${j(p.date_arrivee_prevue)}</td><td>${f(p.attenuation,3)}</td></tr>`).join("")}</table>
+     <p style="margin-top:8px">${d.interventions.map(v => tag(v.type_intervention) + " " + echap(v.objet)).join("<br>")}</p>`;
+  const src = [...new Set([...d.tracage_ia.map(t => t.source), ...d.tracage_signature.map(t => t.source)])];
+  courbe("g-trac", src, [{label:"Réseau de traçage (probabilité)", data:src.map(s => (d.tracage_ia.find(t => t.source === s) || {}).probabilite ?? 0), backgroundColor:C.bleu2},
+    {label:"Similarité d'empreinte (cosinus)", data:src.map(s => (d.tracage_signature.find(t => t.source === s) || {}).similarite ?? 0), backgroundColor:C.clair}], {type:"bar", zero:true});
+}
+async function carteContamination() {
+  const d = await api("/api/carte_contamination?parametre=" + document.getElementById("c-param").value);
+  const X = pk => 60 + pk * 5.2; let h = `<line x1="${X(0)}" y1="110" x2="${X(205)}" y2="110" stroke="${C.clair}" stroke-width="8" stroke-linecap="round"/>`;
+  let ks = 0, kp = 0;   // sources proches (sucrerie, tannerie…) : libellés sur deux rangées
+  d.filter(o => o.pk_km !== null).sort((a, b) => a.pk_km - b.pk_km).forEach((o, i) => { const x = X(o.pk_km);
+    if (o.objet === "SOURCE") h += `<line x1="${x}" y1="${ks % 2 ? 22 : 36}" x2="${x}" y2="40" stroke="${C.orange}" stroke-width="1"/><rect x="${x-6}" y="40" width="12" height="12" rx="3" fill="${C.orange}"/><text x="${x}" y="${(ks++ % 2) ? 18 : 32}" text-anchor="middle" font-size="10">${echap(o.code)} (+${f(o.p90,2)})</text>`;
+    else h += `<circle cx="${x}" cy="110" r="10" fill="${o.couleur || C.gris}" stroke="#fff" stroke-width="2"><title>P90 ${f(o.p90,3)} — max ${f(o.maximum,3)} — ${o.non_conformes} non conformes</title></circle>
+      <text x="${x}" y="${140 + (kp++ % 2)*14}" text-anchor="middle" font-size="10">${echap(o.code)}</text><text x="${x}" y="${88}" text-anchor="middle" font-size="9.5" fill="${C.gris}">${f(o.p90,2)}</text>`; });
+  document.getElementById("carte-contam").innerHTML = h;
+}
+
+/* ------------------------------------------------------------ simulateur */
+async function simulateur() {
+  const d = await api("/api/carte");
+  document.getElementById("d-source").innerHTML = d.sources.map(s => `<option value="${s.code}">${echap(s.nom)} (PK ${s.pk_km})</option>`).join("");
+  document.getElementById("d-source").value = "TANNERIE";
+}
+async function simuler() {
+  const d = await post("/api/simuler_deversement", {source:document.getElementById("d-source").value, intensite:+document.getElementById("d-int").value, duree:+document.getElementById("d-duree").value});
+  const s = d.synthese;
+  document.getElementById("d-decision").innerHTML = `<div class="decision ${String(s.decision_recommandee||"").startsWith("FERMETURE") ? "ko" : ""}">
+    Arrivée au captage : ${j(s.arrivee_captage)} · atténuation ${f(s.attenuation,3)} → ${echap(s.decision_recommandee)}</div>`;
+  tableau("t-dev", d.impact, [["point","Point"],["distance_km","Distance (km)"],["date_arrivee","Arrivée", j],["date_fin_passage","Fin", j],["parametre","Paramètre"],["unite","Unité"],
+    ["niveau_fond","Fond"],["apport_attendu","Apport"],["concentration_prevue","Prévu"],["seuil_eau_brute","Seuil eau brute"],["depasse_seuil","Dépasse", v => v ? tag("oui","ko") : ""]]);
+}
+
+/* ------------------------------------------------------------ eutrophisation, microbiologie */
+async function eutro() {
+  const d = await api("/api/eutrophisation");
+  const pv = Object.fromEntries(d.prevision_j7.map(r => [j(r.date_cible), r]));
+  const x = d.serie.map(r => j(r.date_mesure));
+  courbe("g-chla", x, [{label:"Chlorophylle a mesurée (µg/L)", data:d.serie.map(r => r.chlorophylle_ug_l), borderColor:C.vert},
+    {label:"Prévision IA émise 7 jours avant", data:x.map(t => pv[t]?.valeur ?? null), borderColor:C.bleu2, borderWidth:2},
+    {label:"Intervalle 90 %", data:x.map(t => pv[t]?.borne_haute ?? null), borderColor:"transparent", backgroundColor:"rgba(11,60,93,.12)", fill:"+1"},
+    {label:"", data:x.map(t => pv[t]?.borne_basse ?? null), borderColor:"transparent"},
+    {label:"Seuil d'efflorescence", data:x.map(() => d.seuil), borderColor:C.rouge, borderDash:[5,4], borderWidth:1}], {zero:true});
+  graphes["g-chla"].options.plugins.legend.labels.filter = it => it.text !== ""; graphes["g-chla"].update();
+  tableau("t-troph", d.etat, [["mois","Mois", j],["chlorophylle_moyenne","Chl. a moy."],["chlorophylle_max","Max"],["phycocyanine_moyenne","Phycocyanine"],
+    ["jours_efflorescence","Jours > seuil"],["etat_trophique","État"]]);
+  microbio();
+}
+async function microbio() {
+  const d = await api("/api/microbiologie?point=" + encodeURIComponent(document.getElementById("m-point").value));
+  const x = d.risque.map(r => j(r.date_cible)); const lab = Object.fromEntries(d.labo.map(r => [j(r.date_prelevement), r.valeur]));
+  courbe("g-ecoli", x, [{label:"Risque estimé par l'IA", data:d.risque.map(r => r.valeur), borderColor:C.bleu2, backgroundColor:"rgba(11,60,93,.08)", fill:true},
+    {label:"E. coli labo > 2000 UFC (1 = oui)", data:x.map(t => t in lab ? (lab[t] > 2000 ? 1 : 0) : null), borderColor:C.rouge, backgroundColor:C.rouge, showLine:false, pointRadius:5},
+    {label:"Seuil de décision", data:x.map(() => 0.5), borderColor:C.orange, borderDash:[5,4], borderWidth:1}], {zero:true, scales:{y:{max:1.05, min:0}}});
+}
+
+/* ------------------------------------------------------------ station */
+async function station() {
+  const st = document.getElementById("st").value, n = document.getElementById("st-jours").value;
+  const d = await api(`/api/station?station=${st}&jours=${n}`);
+  const x = d.serie.map(r => j(r.date_exploitation)), v = k => d.serie.map(r => r[k]);
+  courbe("g-st1", x, [{label:"Turbidité brute (NTU)", data:v("turbidite_brute"), borderColor:C.orange},
+    {label:"Turbidité produite (NTU)", data:v("turbidite_traitee"), borderColor:C.bleu2, yAxisID:"y2"}, {label: st === "ST-NAP" ? "Nitrates produits (mg/L)" : "Aluminium (µg/L)", data: st === "ST-NAP" ? v("nitrates_traite") : v("aluminium_ug_l"), borderColor:C.gris, yAxisID:"y3", hidden:true}],
+    {scales:{y2:{position:"right", grid:{display:false}}, y3:{display:false}}});
+  courbe("g-st2", x, [{label:"Chlore résiduel (mg/L)", data:v("chlore_residuel_mg_l"), borderColor:C.bleu}, {label:"Objectif min 0,3", data:x.map(() => 0.3), borderColor:C.rouge, borderDash:[4,4], borderWidth:1},
+    {label:"THM (µg/L)", data:v("thm_ug_l"), borderColor:C.violet, yAxisID:"y2"}], {scales:{y2:{position:"right", grid:{display:false}}}});
+  const ia = Object.fromEntries(d.recommandations.filter(r => r.origine === "IA").map(r => [j(r.date_cible), r]));
+  courbe("g-st3", x, [{label:"Coagulant opérateur", data:v("dose_coagulant_mg_l"), borderColor:C.gris},
+    {label:"Coagulant IA", data:x.map(t => ia[t]?.coag_reco ?? null), borderColor:C.bleu2, borderWidth:2},
+    {label:"Chlore opérateur", data:v("dose_chlore_mg_l"), borderColor:C.orange, yAxisID:"y2"},
+    {label:"Chlore IA", data:x.map(t => ia[t]?.chlore_reco ?? null), borderColor:C.rouge, yAxisID:"y2", borderWidth:2}],
+    {y:"mg/L", scales:{y2:{position:"right", grid:{display:false}}}});
+  const o = await api("/api/optimisation");
+  tableau("t-bilan", o.bilan, [["station","Station"],["origine","Origine", v => tag(v)],["jours","Jours"],["cout_operateur_dh_m3","Coût opérateur"],["cout_recommande_dh_m3","Coût recommandé"],
+    ["gain_pct","Gain %"],["economie_dh","Économie DH"],["jours_hors_objectif_operateur","Jours hors obj. opérateur"],["jours_hors_objectif_recommande","Jours hors obj. reco"]]);
+  tableau("t-kpi-st", o.indicateurs, [["station","Station"],["volume_m3","Volume m³", v => f(v,0)],["kwh_par_m3","kWh/m³"],["cout_dh_m3","DH/m³"],["coagulant_t","Coag. t"],
+    ["charbon_actif_t","CAP t"],["chlore_t","Chlore t"],["sel_t","Sel t"],["pannes","Pannes"],["disponibilite_pct","Dispo %"],["mtbf_j","MTBF j"]]);
+}
+async function anticipation() {
+  const d = await api("/api/anticipation?date=" + document.getElementById("a-date").value);
+  tableau("t-antic", d.plan, [["date_cible","Jour", j],["turbidite_prevue","Turb. prévue"],["cot_prevu","COT"],["ammonium_prevu","NH4"],["chlorophylle_prevue","Chl. a"],
+    ["pollution_attendue","Pollution attendue"],["attenuation","Atténuation"],["coagulant_conseille","Coag. conseillé"],["action","Action", v => tag(v, v === "Normal" ? "ok" : "Attention")]]);
+}
+const CHAMPS = [["turbidite","Turbidité brute",25],["cot","COT",4],["ammonium","NH4",0.1],["temperature","Température",20],["pesticides","Pesticides µg/L",0.05],
+  ["nitrates","Nitrates",12],["coagulant","Coagulant mg/L",18],["cap","Charbon actif mg/L",0],["chlore","Chlore mg/L",2.2],["denitratation","Dénitratation %",0]];
+document.getElementById("sim-champs").innerHTML = CHAMPS.map(c => `<label>${c[1]}<input id="sim-${c[0]}" type="number" step="any" value="${c[2]}" style="width:90px"></label>`).join("");
+async function simulerTraitement() {
+  const corps = Object.fromEntries(CHAMPS.map(c => [c[0], +document.getElementById("sim-" + c[0]).value]));
+  const r = await post("/api/simuler_traitement", corps);
+  document.getElementById("sim-res").innerHTML = `<table><tr><th>Turbidité</th><th>Chlore rés.</th><th>THM</th><th>Aluminium</th><th>Nitrates</th><th>Pesticides</th><th>DH/m³</th><th>Objectifs</th></tr>
+    <tr><td>${f(r.turbidite_traitee)}</td><td>${f(r.chlore_residuel)}</td><td>${f(r.thm,1)}</td><td>${f(r.aluminium,0)}</td><td>${f(r.nitrates_traite,1)}</td><td>${f(r.pesticides_traite,3)}</td>
+    <td>${f(r.cout_dh_m3,4)}</td><td>${r.nb_violations ? tag(r.objectifs_violes, "ko") : tag("tous respectés", "ok")}</td></tr></table>
+    <p class="muet">Dose de coagulant optimale théorique : ${f(r.dose_coagulant_optimale_theorique,1)} mg/L</p>`;
+}
+async function conformite() {
+  const d = await api("/api/conformite");
+  document.getElementById("conf").innerHTML = `<div><table id="c1"></table></div><div><table id="c2"></table></div><div><table id="c3"></table></div>`;
+  tableau("c1", d.lots, [["station","Station"],["lots","Lots"],["taux_conformite_pct","Conformes %"],["volume_non_conforme_m3","Vol. non conforme m³", v => f(v,0)]]);
+  tableau("c2", d.analyses.slice(0,10), [["type_point","Lieu"],["parametre","Param."],["analyses","n"],["non_conformes","NC"],["taux_conformite_pct","%"]]);
+  tableau("c3", d.reseau, [["secteur","Secteur"],["chlore_moyen","Cl moy."],["jours_chlore_insuffisant","Jours Cl<0,1"],["plaintes","Plaintes"]]);
+}
+
+/* ------------------------------------------------------------ maintenance */
+async function maintenance() {
+  tableau("t-eq", await api("/api/equipements"), [["code","Code"],["type_equipement","Type"],["station","Station"],["vibration_3j","Vibr. 3 j"],["tendance_vibration","Tendance"],
+    ["temperature_palier","T° palier"],["perte_charge","ΔP filtre"],["score_ia","Score IA", (v, l) => v === null ? "—" : f(v / l.seuil_ia, 2)],["derniere_panne","Dernière panne", j],
+    ["etat","État", v => tag(v)]], {clic: equipement});
+}
+async function equipement(e) {
+  const d = await api("/api/equipement/" + encodeURIComponent(e.code));
+  document.getElementById("eq-titre").textContent = `${e.code} — ${e.nom || e.type_equipement}`;
+  const x = d.mesures.map(r => j(r.date_mesure)), v = k => d.mesures.map(r => r[k]);
+  const pannes = new Set(d.pannes.map(p => j(p.date_panne)));
+  courbe("g-eq1", x, [{label:"Vibration (mm/s)", data:v("vibration_mm_s"), borderColor:C.rouge}, {label:"T° palier (°C)", data:v("temperature_palier_c"), borderColor:C.orange, yAxisID:"y2"},
+    {label:"Courant (A)", data:v("courant_a"), borderColor:C.gris, yAxisID:"y3"}, {label:"Panne", data:x.map(t => pannes.has(t) ? 0 : null), borderColor:"#000", backgroundColor:"#000", pointRadius:6, pointStyle:"triangle", showLine:false}],
+    {scales:{y2:{position:"right", grid:{display:false}}, y3:{display:false}}});
+  const sc = Object.fromEntries(d.scores.map(r => [j(r.date_score), r.score_relatif]));
+  courbe("g-eq2", x, [{label:"Score autoencodeur / seuil", data:x.map(t => sc[t] ?? null), borderColor:C.bleu2, fill:true, backgroundColor:"rgba(11,60,93,.08)"},
+    {label:"Seuil", data:x.map(() => 1), borderColor:C.rouge, borderDash:[5,4], borderWidth:1}], {zero:true});
+}
+
+/* ------------------------------------------------------------ traçabilité */
+async function tracabilite() {
+  const d = await api(`/api/tracabilite?secteur=${document.getElementById("t-sect").value}&date=${document.getElementById("t-date").value}`);
+  document.getElementById("t-chemins").innerHTML = d.chemins.map(c => `<p class="chemin">${echap(c.chemin)} <span class="muet">— ${f(c.distance_km,1)} km, ${f(c.transit_h,1)} h</span></p>`).join("") || `<p class="muet">Aucun chemin.</p>`;
+  tableau("t-lots", d.lots, [["station","Station"],["part_du_reservoir_pct","Part %"],["date_production","Production", j],["lot_conforme","Conforme", v => tag(v ? "oui" : "non", v ? "ok" : "ko")],
+    ["turbidite_brute","Turb. brute"],["turbidite_traitee","Turb. prod."],["chlore_residuel_mg_l","Cl"],["thm_ug_l","THM"],["nitrates_traite","NO3"],["mode_pilotage","Pilotage"]]);
+  tableau("t-pam", d.pollutions_amont, [["date_detection","Détection", j],["point","Point"],["source_presumee","Source"],["methode_tracage","Méthode"],["arrivee_captage","Arrivée captage", j],["attenuation","Atténuation"]]);
+  tableau("t-qs", d.qualite_secteur, [["date_mesure","Jour", j],["chlore_residuel_mg_l","Chlore mesuré"],["chlore_attendu","Chlore attendu"],["turbidite_ntu","Turbidité"],["plaintes_gout_odeur","Plaintes"]]);
+  tableau("t-rob", d.analyses_robinet, [["date_prelevement","Date", j],["parametre","Paramètre"],["valeur","Valeur"],["unite","Unité"],["norme_max","Norme"],["est_conforme","Conforme", v => tag(v ? "oui" : "non", v ? "ok" : "ko")]]);
+}
+
+/* ------------------------------------------------------------ IA */
+async function ia() {
+  const d = await api("/api/ia");
+  tableau("t-ia", d.modeles, [["sous_partie","Partie"],["code","Modèle"],["nom","Rôle"],["architecture","Architecture"],["en_production","Prod.", v => v ? tag("oui","ok") : "—"],
+    ["metrique","Métrique"],["valeur_modele","IA", v => `<b>${f(v,3)}</b>`],["reference","Référence"],["valeur_reference","Réf.", v => f(v,3)],["verdict","Verdict"]]);
+  tableau("t-err", d.erreurs, [["modele","Modèle"],["type_prevision","Prévision"],["horizon_j","Horizon (j)"],["n","n"],["mae","MAE observée"]]);
+  const imgs = Object.values(d.graphiques).flat();
+  document.getElementById("ia-images").innerHTML = imgs.length ? imgs.map(i => `<img src="/resultats/${encodeURIComponent(i)}" alt="${echap(i)}" loading="lazy">`).join("")
+    : `<p class="muet">Lancer l'entraînement (py -3.11 -m ia.main) pour produire les graphiques.</p>`;
+}
+async function alertes() {
+  tableau("t-al", await api("/api/alertes"), [["date_alerte","Date", j],["niveau","Niveau", v => tag(v)],["categorie","Catégorie"],["origine","Origine", v => tag(v)],["message","Message"]]);
+  tableau("t-int", await api("/api/interventions"), [["date_ouverture","Ouverte", j],["priorite","Prio."],["type_intervention","Type"],["objet","Objet"],["statut","Statut"]]);
+}
+
+const joursAvant = (d, n) => { const x = new Date(d + "T12:00:00"); x.setDate(x.getDate() - n); return x.toISOString().slice(0, 10); };
+const CHARGEURS = { surveillance: () => { surveillance(); validation(); }, pollutions, simulateur, eutro,
+  station: () => { document.getElementById("a-date").value = joursAvant(AUJ, 3);   // les prévisions couvrent J+1..J+3
+    station(); anticipation(); simulerTraitement(); conformite(); },
+  maintenance, tracabilite: () => { document.getElementById("t-date").value = AUJ; tracabilite(); }, ia, alertes };
+document.getElementById("s-point").onchange = surveillance; document.getElementById("s-jours").onchange = surveillance;
+document.getElementById("c-param").onchange = carteContamination; document.getElementById("d-go").onclick = simuler;
+document.getElementById("m-point").onchange = microbio; document.getElementById("st").onchange = station; document.getElementById("st-jours").onchange = station;
+document.getElementById("a-go").onclick = anticipation; document.getElementById("sim-go").onclick = simulerTraitement; document.getElementById("t-go").onclick = tracabilite;
+ensemble().then(() => {
+  const b = document.querySelector(`#nav button[data-o="${location.hash.slice(1)}"]`);
+  if (b) b.click();
+}).catch(e => document.getElementById("kpis").innerHTML = `<div class="carte">Base inaccessible : ${echap(e.message)}</div>`);
 </script>
 </body>
 </html>

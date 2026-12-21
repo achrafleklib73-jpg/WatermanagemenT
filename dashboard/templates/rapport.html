@@ -1,77 +1,57 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rapport mensuel — SIGIE</title>
+<title>SIGIE-Q — Rapport de situation</title>
 <style>
-:root { --encre: #0b0b0b; --encre-2: #52514e; --encre-3: #898781; --grille: #e1e0d9; --accent: #2a78d6; --page: #ffffff; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--encre); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 1000px; margin: 0 auto; padding: 32px 24px 48px; }
-header { border-bottom: 3px solid var(--accent); padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: end; gap: 16px; flex-wrap: wrap; }
-h1 { font-size: 22px; margin: 0; }
-.sous { color: var(--encre-2); }
-.actions button, .actions a { font: inherit; border: 1px solid var(--grille); background: #f3f2ee; border-radius: 6px; padding: 6px 12px; cursor: pointer; color: inherit; text-decoration: none; }
-.kpi { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-bottom: 22px; }
-.kpi div { border: 1px solid var(--grille); border-radius: 8px; padding: 10px 12px; }
-.kpi b { display: block; font-size: 20px; }
-.kpi span { color: var(--encre-2); font-size: 12px; }
-h2 { font-size: 15px; margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--grille); }
-table { width: 100%; border-collapse: collapse; }
-th { text-align: left; color: var(--encre-3); font-weight: 500; padding: 5px 6px; border-bottom: 1px solid var(--grille); }
-td { padding: 5px 6px; border-bottom: 1px solid var(--grille); font-variant-numeric: tabular-nums; }
-td.n, th.n { text-align: right; }
-.vide { color: var(--encre-3); }
-footer { margin-top: 28px; color: var(--encre-3); font-size: 11px; }
-@media (max-width: 640px) { .kpi { grid-template-columns: 1fr 1fr; } }
-@media print { .actions { display: none; } main { padding: 0; } h2 { break-after: avoid; } table { break-inside: auto; } tr { break-inside: avoid; } }
+  @page { size: A4; margin: 14mm 13mm; }
+  body { font-family: "Segoe UI", Calibri, sans-serif; color:#14283a; font-size:11.5px; max-width:900px; margin:20px auto; }
+  h1 { font-size:20px; margin:0; color:#0b3c5d; } h2 { font-size:14px; color:#0b3c5d; margin:20px 0 8px; border-bottom:1px solid #dfe6ea; padding-bottom:4px; }
+  .sous { color:#5b6b78; margin:4px 0 14px; }
+  .kpis { display:grid; grid-template-columns: repeat(4, 1fr); gap:8px; }
+  .kpi { border:1px solid #dfe6ea; border-radius:8px; padding:8px 10px; } .kpi b { font-size:18px; color:#0b3c5d; display:block; }
+  table { width:100%; border-collapse:collapse; font-size:10.5px; } th { text-align:left; color:#5b6b78; border-bottom:1px solid #c8d3da; padding:4px; }
+  td { border-bottom:1px solid #eef2f4; padding:3px 4px; vertical-align:top; }
+  .imprimer { position:fixed; right:20px; top:20px; padding:8px 14px; background:#1b7f95; color:#fff; border:0; border-radius:6px; cursor:pointer; }
+  @media print { .imprimer { display:none; } body { margin:0; } }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <div>
-      <h1>Rapport mensuel de gestion de l'eau</h1>
-      <div class="sous">Période : {{ "%02d"|format(mois) }}/{{ annee }} — SIGIE (données simulées)</div>
-    </div>
-    <div class="actions">
-      <form method="get" style="display:inline-flex; gap:6px">
-        <input type="number" name="mois" min="1" max="12" value="{{ mois }}" style="width:64px" aria-label="Mois">
-        <input type="number" name="annee" min="2020" max="2100" value="{{ annee }}" style="width:84px" aria-label="Année">
-        <button type="submit">Afficher</button>
-      </form>
-      <button onclick="window.print()">Imprimer / PDF</button>
-      <a href="/">Tableau de bord</a>
-    </div>
-  </header>
+<button class="imprimer" onclick="window.print()">Imprimer / PDF</button>
+<h1>SIGIE-Q — Rapport de situation</h1>
+<div class="sous" id="sous">Chargement…</div>
 
-  {% if national %}
-  <div class="kpi">
-    <div><b>{{ ("%.1f"|format(national.taux_remplissage_pct or 0)).replace(".", ",") }} %</b><span>remplissage des barrages (aujourd'hui)</span></div>
-    <div><b>{{ ("%.1f"|format(national.rendement_reseau_30j_pct or 0)).replace(".", ",") }} %</b><span>rendement du réseau (30 j)</span></div>
-    <div><b>{{ ("%.1f"|format(national.conformite_qualite_30j_pct or 0)).replace(".", ",") }} %</b><span>conformité sanitaire (30 j)</span></div>
-    <div><b>{{ national.alertes_critiques }}</b><span>alertes critiques actives</span></div>
-  </div>
-  {% endif %}
+<h2>1. Indicateurs clés</h2><div class="kpis" id="kpis"></div>
+<h2>2. Surveillance de la ressource (5.1) — détection et traçage des pollutions</h2><div class="kpis" id="det"></div>
+<h3 style="font-size:12px">Derniers incidents</h3><table id="inc"></table>
+<h2>3. Production d'eau potable (5.2) — optimisation et conformité</h2><table id="bilan"></table><br><table id="kpi-st"></table><br><table id="lots"></table>
+<h2>4. Modèles d'intelligence artificielle</h2><table id="ia"></table>
+<h2>5. Alertes actives les plus graves</h2><table id="al"></table>
 
-  {% for titre, lignes in sections %}
-    <h2>{{ loop.index }}. {{ titre }}</h2>
-    {% if lignes %}
-      <table>
-        <thead><tr>{% for c in lignes[0].keys() %}<th class="{{ 'n' if lignes[0][c] is number }}">{{ c.replace('_', ' ') }}</th>{% endfor %}</tr></thead>
-        <tbody>
-        {% for l in lignes %}
-          <tr>{% for c, v in l.items() %}<td class="{{ 'n' if v is number }}">{% if v is number %}{{ "{:,.2f}".format(v).replace(",", " ").replace(".00", "").replace(".", ",") }}{% else %}{{ v if v is not none else "—" }}{% endif %}</td>{% endfor %}</tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    {% else %}
-      <p class="vide">Aucune donnée pour ce mois.</p>
-    {% endif %}
-  {% endfor %}
-
-  <footer>Généré le {{ genere.strftime("%d/%m/%Y à %H:%M") }} par pilotage.sp_RapportMensuel (8 jeux de résultats). Données synthétiques à remplacer par les mesures officielles.</footer>
-</main>
+<script>
+const f = (v, d=2) => v === null || v === undefined ? "—" : (typeof v === "number" ? v.toLocaleString("fr-FR", {maximumFractionDigits:d}) : v);
+const e = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const j = s => s ? s.slice(0,10) : "—";
+function t(id, lignes, cols) {
+  document.getElementById(id).innerHTML = `<tr>${cols.map(c => `<th>${c[1]}</th>`).join("")}</tr>` +
+    (lignes || []).map(l => `<tr>${cols.map(c => `<td>${c[2] ? c[2](l[c[0]]) : e(f(l[c[0]]))}</td>`).join("")}</tr>`).join("");
+}
+const k = (v, l) => `<div class="kpi"><b>${v}</b>${l}</div>`;
+(async () => {
+  const [s, inc, o, c, ia, al] = await Promise.all(["/api/synthese", "/api/incidents", "/api/optimisation", "/api/conformite", "/api/ia", "/api/alertes"].map(u => fetch(u).then(r => r.json())));
+  const x = s.kpi, p = s.detection;
+  document.getElementById("sous").textContent = `Données au ${new Date(x.aujourd_hui).toLocaleDateString("fr-FR")} — base QualiteEau — édité le ${new Date().toLocaleString("fr-FR")}`;
+  document.getElementById("kpis").innerHTML = k(x.alertes_actives, "alertes actives") + k(x.incidents_30j, "incidents de pollution (30 j)") +
+    k(f(x.lots_conformes_30j_pct,1) + " %", "lots conformes (30 j)") + k(f(x.cout_dh_m3_30j,3), "DH/m³ (30 j)");
+  document.getElementById("det").innerHTML = k(f(p.rappel_pct,1) + " %", "événements détectés") + k(f(p.precision_pct,1) + " %", "précision des incidents") +
+    k(f(p.delai_moyen_j,1) + " j", "délai moyen") + k(f(p.tracage_correct_pct,1) + " %", "sources correctement tracées");
+  t("inc", inc.incidents.slice(0, 12), [["date_detection","Date", j],["point","Point"],["origine_detection","Détection"],["source_presumee","Source présumée"],["methode_tracage","Méthode"],["confiance","Confiance"],["statut","Statut"]]);
+  t("bilan", o.bilan, [["station","Station"],["origine","Recommandation"],["jours","Jours"],["cout_operateur_dh_m3","Coût opérateur"],["cout_recommande_dh_m3","Coût recommandé"],["jours_hors_objectif_operateur","Jours hors objectif (opérateur)"],["jours_hors_objectif_recommande","(recommandé)"]]);
+  t("kpi-st", o.indicateurs, [["station","Station"],["volume_m3","Volume m³", v => f(v,0)],["kwh_par_m3","kWh/m³"],["cout_dh_m3","DH/m³"],["pannes","Pannes"],["disponibilite_pct","Disponibilité %"],["mtbf_j","MTBF (j)"]]);
+  t("lots", c.lots, [["station","Station"],["lots","Lots (12 mois)"],["taux_conformite_pct","Conformes %"],["volume_non_conforme_m3","Volume non conforme m³", v => f(v,0)]]);
+  t("ia", ia.modeles, [["sous_partie","Partie"],["code","Modèle"],["metrique","Métrique"],["valeur_modele","IA", v => f(v,3)],["reference","Référence"],["valeur_reference","Réf.", v => f(v,3)],["verdict","Verdict"]]);
+  t("al", al.slice(0, 15), [["date_alerte","Date", j],["niveau","Niveau"],["categorie","Catégorie"],["message","Message"]]);
+})();
+</script>
 </body>
 </html>

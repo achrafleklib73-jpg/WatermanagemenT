@@ -21,10 +21,29 @@ from ia.donnees import connexion, lire_requete  # noqa: E402
 
 DOCS = RACINE / "docs"
 DOMAINES = {
-    "ref": "Référentiels", "hydro": "Ressources en eau", "distrib": "Distribution", "mer": "Eau de mer",
-    "qualite": "Qualité de l'eau", "assain": "Assainissement", "pilotage": "Pilotage et décision",
+    "ref": "Référentiels (paramètres, normes, classes)", "terrain": "Bassin versant, points de surveillance, sources, graphe",
+    "mesure": "Mesures (sondes, laboratoire, météo)", "traitement": "Station de traitement (5.2)",
+    "reseau": "Réservoirs, secteurs, réseau", "pilotage": "Alertes, incidents, interventions",
     "ia": "Intelligence artificielle", "audit": "Audit", "secu": "Sécurité", "test": "Tests",
 }
+
+REQ_COLONNES = """
+SELECT s.name AS schema_nom, t.name AS table_nom,
+       IIF(c.name LIKE '$%', LEFT(c.name, LEN(c.name) - 33), c.name) AS colonne,
+       TYPE_NAME(c.user_type_id) + CASE WHEN TYPE_NAME(c.user_type_id) IN ('varchar','char','nvarchar','nchar','varbinary')
+            THEN '(' + IIF(c.max_length = -1, 'max', CAST(IIF(TYPE_NAME(c.user_type_id) LIKE 'n%', c.max_length / 2, c.max_length) AS VARCHAR(10))) + ')'
+            WHEN TYPE_NAME(c.user_type_id) IN ('decimal','numeric') THEN CONCAT('(', c.precision, ',', c.scale, ')')
+            WHEN TYPE_NAME(c.user_type_id) = 'datetime2' THEN CONCAT('(', c.scale, ')') ELSE '' END AS type_donnee,
+       c.is_nullable AS nullable, c.is_identity AS identite, c.is_computed AS calculee, c.is_masked AS masquee,
+       IIF(EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+                   WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id), 1, 0) AS cle_primaire,
+       (SELECT TOP (1) SCHEMA_NAME(tr.schema_id) + '.' + tr.name FROM sys.foreign_key_columns fkc
+        JOIN sys.tables tr ON tr.object_id = fkc.referenced_object_id
+        WHERE fkc.parent_object_id = c.object_id AND fkc.parent_column_id = c.column_id) AS cle_etrangere_vers,
+       t.temporal_type_desc AS type_temporel
+FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.columns c ON c.object_id = t.object_id
+WHERE t.is_ms_shipped = 0 AND t.temporal_type <> 1 AND c.is_hidden = 0
+ORDER BY s.name, t.name, c.column_id"""
 
 REQ_FK = """
 SELECT SCHEMA_NAME(tp.schema_id) AS s_enfant, tp.name AS t_enfant, SCHEMA_NAME(tr.schema_id) AS s_parent,
@@ -54,7 +73,7 @@ def entete(titre: str) -> list[str]:
 
 
 def dictionnaire(cols) -> str:
-    l = entete("Dictionnaire de données — SIGIE")
+    l = entete("Dictionnaire de données — SIGIE-Q (partie 5)")
     tables = cols.groupby(["schema_nom", "table_nom"], sort=False)
     l += [f"**{tables.ngroups} tables, {len(cols)} colonnes.**", ""]
     for schema, g_s in cols.groupby("schema_nom", sort=False):
@@ -65,7 +84,7 @@ def dictionnaire(cols) -> str:
                   "| Colonne | Type | Null | Clé | Particularité |", "|---|---|---|---|---|"]
             for _, c in g.iterrows():
                 cle = "PK" if c.cle_primaire else ""
-                if c.cle_etrangere_vers:
+                if isinstance(c.cle_etrangere_vers, str) and c.cle_etrangere_vers:
                     cle = (cle + " " if cle else "") + f"FK → `{c.cle_etrangere_vers}`"
                 part = ", ".join(x for x, ok in [("identité", c.identite), ("calculée", c.calculee), ("masquée (DDM)", c.masquee)] if ok)
                 l.append(f"| `{c.colonne}` | {c.type_donnee} | {'oui' if c.nullable else 'non'} | {cle} | {part} |")
@@ -74,7 +93,7 @@ def dictionnaire(cols) -> str:
 
 
 def modele(cols, fks) -> str:
-    l = entete("Modèle de données — SIGIE")
+    l = entete("Modèle de données — SIGIE-Q (partie 5)")
     l += ["Un diagramme par domaine (schéma). Les tables d'autres domaines référencées apparaissent sans attributs.", ""]
     par_schema = defaultdict(list)
     for _, f in fks.iterrows():
@@ -89,7 +108,9 @@ def modele(cols, fks) -> str:
             l.append(f"    {nom(schema, table)} {{")
             for _, c in g.iterrows():
                 typ = c.type_donnee.split("(")[0]
-                cle = "PK" if c.cle_primaire else ("FK" if c.cle_etrangere_vers else "")
+                if c.colonne.startswith("$"):
+                    continue
+                cle = "PK" if c.cle_primaire else ("FK" if isinstance(c.cle_etrangere_vers, str) else "")
                 l.append(f"        {typ} {c.colonne} {cle}".rstrip())
             l.append("    }")
         for f in par_schema.get(schema, []):
@@ -99,7 +120,7 @@ def modele(cols, fks) -> str:
 
 
 def inventaire(obj) -> str:
-    l = entete("Inventaire des objets programmables — SIGIE")
+    l = entete("Inventaire des objets programmables — SIGIE-Q (partie 5)")
     l += ["| Type | Nombre |", "|---|---|"]
     for t, g in obj.groupby("type_objet"):
         l.append(f"| {LIBELLES.get(t, t)} | {len(g)} |")
@@ -120,10 +141,10 @@ def inventaire(obj) -> str:
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--serveur", default=r"localhost\SQLEXPRESS")
-    p.add_argument("--base", default="GestionEau")
+    p.add_argument("--base", default="QualiteEau")
     a = p.parse_args()
     conn = connexion(a.serveur, a.base)
-    cols = lire_requete(conn, "EXEC audit.sp_DictionnaireDonnees")
+    cols = lire_requete(conn, REQ_COLONNES)
     fks = lire_requete(conn, REQ_FK)
     obj = lire_requete(conn, REQ_OBJETS)
     conn.close()

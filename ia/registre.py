@@ -1,4 +1,5 @@
-"""Écriture dans SQL Server : registre des entraînements, prévisions et scores (lots JSON)."""
+"""Écriture dans SQL Server : registre des entraînements, prévisions, scores, traçages et recommandations (lots JSON),
+puis rejeu de la chaîne de décision T-SQL sur la période de test."""
 from __future__ import annotations
 
 import json
@@ -13,9 +14,9 @@ TAILLE_LOT = 500
 
 def _json(obj) -> str:
     def conv(o):
-        if isinstance(o, (np.integer,)):
+        if isinstance(o, np.integer):
             return int(o)
-        if isinstance(o, (np.floating,)):
+        if isinstance(o, np.floating):
             return float(o)
         if isinstance(o, np.bool_):
             return bool(o)
@@ -23,13 +24,20 @@ def _json(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, default=conv)
 
 
+def _propre(v):
+    """NaN / infini -> null : json.dumps écrirait « NaN », qui n'est pas du JSON valide."""
+    if isinstance(v, (float, np.floating)) and not math.isfinite(float(v)):
+        return None
+    if isinstance(v, dict):
+        return {k: _propre(x) for k, x in v.items()}
+    return v
+
+
 def _envoyer_lots(cur, procedure: str, lignes: list[dict], id_entrainement: int) -> int:
     total = 0
     for i in range(0, len(lignes), TAILLE_LOT):
-        # NaN / infini -> null : json.dumps écrirait « NaN », qui n'est pas du JSON valide
-        lot = [{**{k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in l.items()},
-                "id_entrainement": id_entrainement} for l in lignes[i:i + TAILLE_LOT]]
-        cur.execute(f"EXEC {procedure} @json = ?", _json(lot))
+        lot = [{**{k: _propre(v) for k, v in ligne.items()}, "id_entrainement": id_entrainement} for ligne in lignes[i:i + TAILLE_LOT]]
+        cur.execute(f"SET NOCOUNT ON; EXEC {procedure} @json = ?", _json(lot))
         total += int(cur.fetchone()[0])
     return total
 
@@ -42,19 +50,24 @@ def enregistrer(conn, r: ResultatTache) -> dict:
              @hyperparametres = ?, @metriques = ?, @fichier_modele = ?, @en_production = ?, @id_entrainement = @id OUTPUT;
         SELECT @id;""",
                 r.code_modele, r.duree_s, r.nb_epoques, r.nb_app, r.nb_test,
-                _json(r.hyperparametres), _json(r.metriques), r.fichier_modele, int(r.en_production))
+                _json(r.hyperparametres), _json(_propre(r.metriques)), r.fichier_modele, int(r.en_production))
     id_entr = int(cur.fetchone()[0])
-    n_prev = _envoyer_lots(cur, "ia.sp_EnregistrerPrevisions", r.previsions, id_entr) if r.previsions else 0
-    n_scores = _envoyer_lots(cur, "ia.sp_EnregistrerScoresAnomalie", r.scores, id_entr) if r.scores else 0
-    n_ab = _envoyer_lots(cur, "ia.sp_EnregistrerScoresAbonnes", r.scores_abonnes, id_entr) if r.scores_abonnes else 0
+    ecrit = {"id_entrainement": id_entr}
+    for cle, procedure, lignes in (("previsions", "ia.sp_EnregistrerPrevisions", r.previsions),
+                                   ("scores", "ia.sp_EnregistrerScoresAnomalie", r.scores),
+                                   ("tracages", "ia.sp_EnregistrerTracage", r.tracages),
+                                   ("recommandations", "ia.sp_EnregistrerRecommandations", r.recommandations)):
+        if lignes:
+            ecrit[cle] = _envoyer_lots(cur, procedure, lignes, id_entr)
     conn.commit()
-    return {"id_entrainement": id_entr, "previsions": n_prev, "scores": n_scores + n_ab}
+    return ecrit
 
 
-def traitement_quotidien(conn) -> list[tuple]:
-    """Referme la boucle : les sorties de l'IA deviennent alertes, interventions et plans de dessalement."""
+def rejouer(conn, debut, fin) -> tuple:
+    """Referme la boucle : la chaîne T-SQL (détection, traçage, propagation, alertes, interventions, maintenance,
+    anticipation de l'eau brute) est rejouée jour par jour sur la période de test avec les sorties de l'IA."""
     cur = conn.cursor()
-    cur.execute("SET NOCOUNT ON; EXEC pilotage.sp_TraitementQuotidien @afficher = 1;")
-    lignes = [tuple(x) for x in cur.fetchall()]
+    cur.execute("SET NOCOUNT ON; EXEC ia.sp_RejouerDetection @debut = ?, @fin = ?;", debut, fin)
+    ligne = tuple(cur.fetchone())
     conn.commit()
-    return lignes
+    return ligne

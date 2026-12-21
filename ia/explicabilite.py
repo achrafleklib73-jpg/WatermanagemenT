@@ -1,9 +1,9 @@
 """Explicabilité : importance des variables par PERMUTATION (indépendante du modèle).
 
-On mélange une variable (ou un groupe de colonnes : les 3 colonnes d'un type de zone, le sinus et
-le cosinus du jour...) sur le jeu de TEST et on mesure combien l'erreur se dégrade. Une variable
-dont le mélange ne change rien n'est pas utilisée par le modèle. L'explicabilité est citée comme
-un défi ouvert du Deep Learning appliqué à l'eau (Fu et al., Water Research, 2022)."""
+On mélange une variable (ou un groupe de colonnes : toutes les grandeurs d'une station amont sur les
+14 jours de la fenêtre, le sinus et le cosinus de la saison...) sur le jeu de TEST et on mesure combien
+l'erreur se dégrade. Une variable
+dont le mélange ne change rien n'est pas utilisée par le modèle (Breiman, 2001)."""
 from __future__ import annotations
 
 from typing import Callable

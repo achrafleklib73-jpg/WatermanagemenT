@@ -6,17 +6,20 @@ from pathlib import Path
 
 import pandas as pd
 
-# jeu de données -> (procédure d'export, colonne date)
+from .config import BASE_PAR_DEFAUT
+
+# jeu de données -> (procédure d'export, colonnes de dates)
 EXPORTS = {
-    "consommation": ("EXEC ia.sp_Export_Consommation", "date_conso"),
-    "barrages":     ("EXEC ia.sp_Export_Barrage", "date_mesure"),
-    "secteurs":     ("EXEC ia.sp_Export_Secteurs", "date_mesure"),
-    "qualite":      ("EXEC ia.sp_Export_Qualite", "date_prelevement"),
-    "calendrier":   ("SELECT date_jour, jour_semaine, CAST(est_ferie AS INT) AS est_ferie, "
-                     "CAST(est_ramadan AS INT) AS est_ramadan FROM ref.Calendrier", "date_jour"),
-    "abonnes":      ("EXEC ia.sp_Export_Abonnes", "periode"),
+    "sondes":       ("EXEC ia.sp_Export_Sondes", ["date_mesure"]),
+    "labo":         ("EXEC ia.sp_Export_Labo", ["date_prelevement"]),
+    "exploitation": ("EXEC ia.sp_Export_Exploitation", ["date_exploitation"]),
+    "equipements":  ("EXEC ia.sp_Export_Equipements", ["date_mesure"]),
+    "evenements":   ("EXEC ia.sp_Export_Evenements", ["date_debut", "debut_passage", "fin_passage"]),
+    "signatures":   ("EXEC ia.sp_Export_Signatures", []),
+    "reference":    ("EXEC ia.sp_Export_Reference", []),
 }
-TEXTE = {"nom_zone", "type_zone", "nom_barrage", "code", "type_point", "type_abonne", "anomalie_reelle", "anomalie_debut"}
+TEXTE = {"point", "type_point", "parametre", "station", "type_ressource", "equipement", "type_equipement", "source",
+         "type_source", "type_evenement", "famille", "type_ligne", "code"}
 
 
 def pilote_odbc() -> str:
@@ -29,7 +32,7 @@ def pilote_odbc() -> str:
     raise RuntimeError("Aucun pilote ODBC SQL Server trouvé. Installer 'ODBC Driver 18 for SQL Server'.")
 
 
-def connexion(serveur: str, base: str = "GestionEau", utilisateur: str | None = None, pilote: str | None = None,
+def connexion(serveur: str, base: str = BASE_PAR_DEFAUT, utilisateur: str | None = None, pilote: str | None = None,
               autocommit: bool = False):
     import pyodbc
     chaine = (f"DRIVER={{{pilote or pilote_odbc()}}};SERVER={serveur};DATABASE={base};"
@@ -41,25 +44,26 @@ def connexion(serveur: str, base: str = "GestionEau", utilisateur: str | None = 
     return pyodbc.connect(chaine, autocommit=autocommit)
 
 
-def typer(df: pd.DataFrame, colonne_date: str) -> pd.DataFrame:
+def typer(df: pd.DataFrame, colonnes_dates: list[str]) -> pd.DataFrame:
     """Decimal (pyodbc) -> float, dates -> datetime64."""
     for c in df.columns:
-        if c == colonne_date or c in TEXTE:
+        if c in colonnes_dates or c in TEXTE:
             continue
         df[c] = pd.to_numeric(df[c], errors="coerce")
-    df[colonne_date] = pd.to_datetime(df[colonne_date])
+    for c in colonnes_dates:
+        df[c] = pd.to_datetime(df[c])
     return df.reset_index(drop=True)
 
 
-def lire_requete(conn, requete: str) -> pd.DataFrame:
+def lire_requete(conn, requete: str, *params) -> pd.DataFrame:
     cur = conn.cursor()
-    cur.execute(requete)
+    cur.execute(requete, *params)
     colonnes = [c[0] for c in cur.description]
     return pd.DataFrame.from_records([tuple(r) for r in cur.fetchall()], columns=colonnes)
 
 
 def charger_sql(conn) -> dict[str, pd.DataFrame]:
-    return {nom: typer(lire_requete(conn, req), col) for nom, (req, col) in EXPORTS.items()}
+    return {nom: typer(lire_requete(conn, req), dates) for nom, (req, dates) in EXPORTS.items()}
 
 
 def sauvegarder_csv(donnees: dict[str, pd.DataFrame], dossier: Path) -> None:
@@ -73,7 +77,7 @@ def charger_csv(dossier: Path) -> dict[str, pd.DataFrame]:
     if manquants:
         raise FileNotFoundError(f"Instantané incomplet dans {dossier} : {', '.join(manquants)}. "
                                 "Lancer d'abord : py -3.11 -m ia.main --source sql --exporter-csv")
-    return {nom: typer(pd.read_csv(dossier / f"{nom}.csv", encoding="utf-8"), col) for nom, (_, col) in EXPORTS.items()}
+    return {nom: typer(pd.read_csv(dossier / f"{nom}.csv", encoding="utf-8"), dates) for nom, (_, dates) in EXPORTS.items()}
 
 
 def date_de_coupure(dates: pd.Series, part_test: float) -> pd.Timestamp:

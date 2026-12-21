@@ -1,174 +1,126 @@
-# SIGIE — Système Intégré de Gestion Intelligente de l'Eau
+# SIGIE-Q — Surveillance prédictive de la qualité de l'eau et production adaptative d'eau potable
 
-> Une plateforme de pilotage des ressources en eau d'une région, de la pluie jusqu'au robinet et au
-> compteur : barrages, nappes, neige, réseau, eau de mer, eaux usées, irrigation. Elle unit une
-> **base de données SQL Server avancée**, qui porte les règles métier, la sécurité, l'optimisation et
-> les décisions, à **8 réseaux de neurones** qui anticipent, détectent et priorisent. Chaque choix est
-> relié à l'état de l'art ([docs/ETAT_DE_L_ART.md](docs/ETAT_DE_L_ART.md)).
+> **Partie 5** du programme *Smart Water*.
+> **5.1** Surveillance prédictive multimodale de la qualité et traçabilité des pollutions.
+> **5.2** Optimisation adaptative du captage, du traitement et de la production d'eau potable.
+>
+> Une base **SQL Server** avancée porte les règles, la traçabilité, la sécurité et les décisions. **8 réseaux de
+> neurones** prévoient, détectent, tracent et optimisent. Chacun est comparé honnêtement à une méthode simple.
 
-Projet académique : **Bases de données avancées (Transact-SQL)** et **Deep Learning** — version 2.3.
-Les données sont **synthétiques** : les ouvrages portent des noms réels, mais toutes les valeurs sont simulées.
+Projet académique : **Bases de données avancées (Transact-SQL)** et **Deep Learning**.
+Les données sont **synthétiques** : un oued de 200 km, sa retenue, deux stations de traitement et quatre secteurs
+de distribution, avec une **vérité terrain connue** (52 événements de pollution, 13 pannes). C'est ce qui permet
+de mesurer objectivement la détection et le traçage.
 
 ---
 
-## 1. Les problèmes traités
+## 1. Ce que demande la partie 5 et où le trouver
 
-| Domaine | Problème | Ce que fait SIGIE |
+| Exigence du programme | Réalisation | Fichiers |
 |---|---|---|
-| **Pluie** | Sécheresses, orages | Indice SPI (OMM), alertes de crue, lâchers préventifs guidés par l'IA |
-| **Barrages** | Remplissage bas, envasement | Autonomie, courbes de gestion, transferts entre bassins, projection de l'envasement, **risque Monte-Carlo** |
-| **Montagne** | Neige, réserve invisible | Fonte suivie, intégrée à la prévision des apports |
-| **Nappes** | Surexploitation | Tendance par régression en T-SQL, prélèvements plafonnés à la recharge |
-| **Agriculture** | Le plus gros consommateur | Besoins des cultures **FAO-56**, sur- et sous-irrigation, potentiel du goutte-à-goutte |
-| **Réseau** | 20 à 30 % de pertes | Bilan IWA, **ILI**, détection des fuites par IA, tournées des équipes |
-| **Compteurs** | Compteurs bloqués, fraude | Autoencodeur sur 24 mois de factures, contrôles priorisés par enjeu |
-| **Qualité** | Résultat du labo à 48 h | Conformité automatique, risque de contamination estimé par l'IA |
-| **Eau de mer** | Coûteuse, énergivore | Plan de production sur la semaine (quantiles), énergie et CO₂ |
-| **Coûts** | Quelle source mobiliser ? | **Mix au moindre coût** sous contraintes de durabilité |
-| **Crise** | Décisions tardives | Traitement quotidien en 14 étapes, notifications ciblées, scénarios « et si ? » |
-| **Exploitation** | Une base en production s'administre | Query Store, index, intégrité, sauvegardes vérifiées, optimisation mesurée |
+| Paramètres physico-chimiques, biologiques, microbiologiques | 27 paramètres, 10 grandeurs en continu, grilles de qualité à 5 classes, normes eau brute / eau potable | `02`, `ref.*` |
+| Sondes, laboratoire, stations, base spatio-temporelle | 6 sondes, 13 points géolocalisés (PK, lat/long), 1 205 prélèvements, 22 900 résultats, météo | `01`, `10` |
+| Lien avec les pollutions industrielles, agricoles, domestiques | 7 sources (STEP, sucrerie, tannerie, zone de métaux, périmètre irrigué, élevage, douars) avec leur empreinte | `terrain.Source_Pollution`, `Signature_Source` |
+| Pollution chimique, biologique, micropolluants, métaux, nitrates, pesticides, contaminants émergents | Chrome, plomb, cadmium, arsenic, pesticides, PFAS, nitrates, ammonium, E. coli, entérocoques | `ref.Parametre_Qualite` |
+| Efflorescences algales, eutrophisation | Chlorophylle a, phycocyanine, cyanobactéries, microcystine ; classes OCDE ; prévision à 7 jours | `sp_EtatTrophique`, `GRU_BLOOM` |
+| Rejets anormaux et déversements | Règle T-SQL robuste à la pluie + modèle de comportement normal | `sp_DetecterPollutions`, `NBM_POLLUTION` |
+| Prévision de la dégradation et de la propagation | Qualité au captage J+1..J+3, propagation vers l'aval (vitesse, atténuation, dilution) | `GRU_QUALITE`, `fn_PropagationDepuis` |
+| Cartographie et traçage des sources | Carte des contaminations, graphe hydraulique, traçage par empreinte et par réseau de neurones | `sp_CarteContamination`, `MLP_TRACAGE` |
+| Alertes pour gestionnaires et stations | Alertes dédoublonnées, abonnements, file de notifications, interventions | `pilotage.*` |
+| Validation (analyses de laboratoire, événements historiques) | Sondes confrontées au laboratoire ; détection évaluée sur les événements simulés | `sp_ValiderSondesParLabo`, `v_Performance_Detection` |
+| Station pilote ; données d'exploitation, énergie, sanitaires, consommables | 2 stations (surface, nappe), 1 460 journées, 13 équipements, 9 490 mesures, réactifs et énergie | `traitement.*` |
+| Intégrer les prévisions de 5.1 | Plan d'anticipation de la station à partir des prévisions et des pollutions en approche | `sp_AnticiperEauBrute` |
+| Eau brute → traitement → eau produite ; performance | Jumeau numérique de la filière + modèle de procédé appris | `fn_ModeleProcede`, `MLP_PROCEDE` |
+| Optimisation de la filtration, désinfection, contrôle micro, sous contraintes énergie et consommables | Optimiseur au moindre coût sous contraintes de qualité avec marges, zone de confiance | `ia/taches/procede.py` |
+| Anomalies, maintenance prédictive | Autoencodeur sur 7 jours de capteurs ; alarme vibratoire ISO 10816 en référence | `AE_MAINTENANCE`, `sp_PlanifierMaintenance` |
+| Conformité aux normes | Lots de production, analyses réglementaires, chlore au robinet | `sp_ControleConformite` |
+| Traçabilité de la ressource au réseau | Un secteur, un jour : chemin de l'eau, lots, pollutions amont, analyses au robinet | `reseau.sp_TracerEau` |
+| Plateforme de supervision | Application web 10 onglets + rapport imprimable | `dashboard/` |
 
 ## 2. Architecture
 
 ```mermaid
 flowchart LR
-    T[Mesures terrain<br/>pluie · neige · barrages · nappes<br/>secteurs · analyses · factures] --> DB
-    subgraph DB[SQL Server — GestionEau]
+    T[Sondes · laboratoire · météo<br/>exploitation · équipements · réseau] --> DB
+    subgraph DB[SQL Server — QualiteEau]
         direction TB
-        R[Règles métier<br/>triggers · procédures · transactions]
-        O[Optimisation<br/>mix · transferts · tournées · Monte-Carlo]
-        D[Décisions<br/>alertes · notifications · interventions]
-        S[Sécurité et exploitation<br/>rôles · RLS · masquage · audit · Query Store]
+        A[5.1 détection · traçage · propagation<br/>eutrophisation · risque microbiologique]
+        B[5.2 jumeau numérique · dosage · conformité<br/>maintenance · traçabilité]
+        P[Pilotage : alertes · incidents · interventions]
     end
-    DB -- exports --> IA[8 réseaux de neurones<br/>MLP · Transformer · LSTM/GRU/CNN<br/>comportement normal · autoencodeur · classifieur]
-    IA -- prévisions, quantiles, scores (JSON) --> DB
-    DB --> W[Tableau de bord web<br/>11 onglets · rapport imprimable]
+    DB -- exports --> IA[8 réseaux de neurones]
+    IA -- prévisions, scores, traçages, recommandations (JSON) --> DB
+    DB --> W[Plateforme web]
 ```
 
-Chaque nuit, le traitement quotidien (14 étapes, toutes journalisées) transforme les sorties de l'IA en
-décisions. Il fixe le dessalement, ouvre les interventions de fuite et les contrôles de compteurs,
-recommande les lâchers préventifs, planifie les tournées, surveille la dérive des modèles et envoie les
-notifications.
+Détails : [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · justification des choix : [docs/ETAT_DE_L_ART.md](docs/ETAT_DE_L_ART.md).
 
-## 3. En chiffres
+## 3. Résultats de l'IA (période de test, postérieure à l'apprentissage)
 
-| Base de données | | Intelligence artificielle et application | |
-|---|---|---|---|
-| Schémas | 11 | Réseaux de neurones | **8** (6 problèmes) |
-| Tables (dont 2 de graphe) | 60 (+2 d'historique) | Méthodes de référence comparées | 9 |
-| Procédures stockées | 51 | Validation croisée temporelle | oui (3 périodes) |
-| Fonctions (scalaires, inline, multi-instructions) | 24 | Explicabilité, surveillance de dérive | oui |
-| Vues (dont 1 indexée) | ≈ 20 | Tests unitaires Python | **19** |
-| Triggers (9 DML + 1 DDL) | 10 | Tableau de bord | 11 onglets, 27 points d'API |
-| Tests unitaires T-SQL | **47**, tous réussis | Scénarios de démonstration | **36**, sans erreur |
-| Étapes du traitement quotidien | 14 | Déploiement complet | 1 commande, 6 à 11 min |
-| Lignes générées (2 ans) | ≈ 121 000 | Code | ≈ 5 500 lignes T-SQL, 1 500 Python, 1 200 web |
+Découpage **chronologique** : 70 % apprentissage, 15 % validation, 15 % test (sept.–déc. 2026). Aucune donnée
+de test n'a servi à choisir un modèle ou un seuil.
 
-## 4. Résultats de l'IA (dernier déploiement)
-
-Les données de test ne sont jamais vues pendant l'apprentissage, et chaque réseau est comparé à une
-méthode simple. Quand la méthode simple gagne, c'est écrit.
-
-| Problème | Réseau | Résultat | Référence | Verdict |
+| Sous-partie | Modèle | Ce qu'il fait | Résultat IA | Référence non-IA |
 |---|---|---|---|---|
-| Consommation de demain | MLP 64-32 | **MAPE 3,41 %** ; validation croisée sur 3 périodes : 4,53 % ± 1,40 | Ridge 6,55 % (7,76 % en validation croisée) · naïve 9,30 % | ✅ meilleur sur **chacune** des 3 périodes |
-| Consommation J+1 à J+7, probabiliste | **Transformer**, quantiles 10/50/90 | **MAPE 5,31 %**, couverture de l'intervalle 81,5 % (80 % visés) | Ridge 6,10 % | ✅ intervalles calibrés |
-| Apport de demain par barrage | LSTM / GRU / CNN 1D, **apprentissage résiduel** | CNN 1D retenu sur la validation : **MAE 0,041 Mm³/j**, R² 0,95 | naïve 0,052 | ✅ pour le modèle retenu ; selon le tirage, LSTM ou GRU peuvent faire moins bien que la méthode naïve, d'où la sélection |
-| Fuites par secteur (non supervisé) | Modèle de comportement normal, score lissé | **94 % des jours de fuite détectés**, F1 0,85, ROC-AUC 0,99 | règle « débit de nuit > 110 % » : 69 %, F1 0,75 | ✅ |
-| Compteurs anormaux | Autoencodeur + k-means | **ROC-AUC 0,9999** : 110 contrôles trouvent 95 % des 115 anomalies ; type identifié à 96 % | règle annuelle : plafonne à 57 % | ✅ |
-| Contamination avant le labo | MLP 32-16 | ROC-AUC 0,980 | régression logistique 0,982 ; règle chlore/turbidité | ⚖️ quasi-égalité ; l'IA **classe** les risques, la règle reste la référence |
+| 5.1 | `GRU_QUALITE` | prévoit turbidité, COT, ammonium au captage, J+1 à J+3 | erreur normalisée **0,179** | persistance 0,219 (**+18 %**) |
+| 5.1 | `LSTM_QUALITE` | même tâche, architecture concurrente | 0,180 (non retenu) | — |
+| 5.1 | `NBM_POLLUTION` | détecte rejets et déversements (modèle de comportement normal) | F1 **0,865** (6/6 épisodes) | règle T-SQL 0,777 (5/6) |
+| 5.1 | `MLP_TRACAGE` | désigne la source d'une pollution | **83,6 %** bonne source | similarité cosinus 74,2 % |
+| 5.1 | `GRU_BLOOM` | prévoit la chlorophylle de la retenue à 7 jours | MAE J+7 **0,815 µg/L** | persistance 1,148 (**+29 %**) |
+| 5.1 | `MLP_ECOLI` | estime le risque de contamination fécale sans attendre le labo | F2 **0,709** (AUC 0,92) | régression logistique 0,68 |
+| 5.2 | `MLP_PROCEDE` | recommande les doses de coagulant, charbon actif, chlore | **7 jours** non conformes | opérateur 25 j, règle 46 j |
+| 5.2 | `AE_MAINTENANCE` | anticipe les pannes de pompes et filtres | **6/6** pannes, 10 j d'avance | alarme vibratoire 4/6, 5 j |
 
-**Rejeu opérationnel des fuites (120 jours, jour par jour).** Les 7 fuites apparues pendant la
-période ont toutes été détectées en 0 à 2 jours. On compte 6 fausses alertes pour 9 secteurs.
+**Chaîne complète en base** (période de test, rejouée jour par jour par `ia.sp_RejouerDetection`) : les 6 épisodes
+de pollution sont détectés. 17 incidents sont ouverts, dont 16 correspondent à une vraie pollution (**94 %**).
+La source est trouvée pour 5 épisodes sur 6 dès la première détection. Sur les deux années, `v_Performance_Detection`
+donne 46 événements sur 52 détectés (88,5 %), une précision de 95 %, un délai moyen de 0,6 jour et la bonne source
+pour 91 % des événements détectés. Sept orages y sont reconnus comme épisodes de bassin plutôt que comme pollutions.
 
-**Surveillance de la dérive.** L'erreur récente du MLP (4,0 %) est légèrement au-dessus du 95e centile
-historique (3,9 %), mais sous la marge de tolérance de 10 % : le modèle est « à surveiller », pas
-« en dérive ».
+Ce qu'il faut savoir pour lire ces chiffres :
+- **Optimisation des doses** : l'IA coûte 3 % de plus que l'opérateur (0,589 contre 0,571 DH/m³). En échange, elle
+  divise par 3,6 les jours hors objectif, notamment lors des pics de pesticides (6 jours → 0). La règle simple est la
+  moins chère mais la moins sûre. L'objectif retenu est la conformité, le coût vient ensuite.
+- **Maintenance** : le seuil a été réglé à 99,5 % pour ramener les fausses alarmes de 6 à 3. Les pannes servant à ce
+  réglage ne sont pas dans l'apprentissage, mais elles ne forment pas non plus un test totalement indépendant.
+- **Turbidité** : sur ce paramètre seul, le GRU fait à peine mieux que la persistance (voir les limites).
 
-**Ce qui a été corrigé en route** (détails dans [docs/GUIDE_SOUTENANCE.md](docs/GUIDE_SOUTENANCE.md)) :
-- l'autoencodeur de fuites a été remplacé par un modèle de comportement normal ;
-- l'apprentissage résiduel a été adopté pour les apports, après qu'un tirage a montré les réseaux battus par la méthode naïve ;
-- le score de fuite est désormais lissé sur 2 jours ;
-- le seuil sanitaire est fixé au F2 maximal ;
-- la mesure des compteurs a été revue pour ne plus dépendre d'un seuil.
+Détail complet et graphiques : [ia/resultats/RESULTATS_IA.md](ia/resultats/RESULTATS_IA.md).
 
-## 5. Démarrage rapide
+## 4. Installation et lancement
 
-**Prérequis** : Windows, SQL Server 2019 ou plus récent (testé sur SQL Server 2025 Express ; les tables
-de graphe avec `SHORTEST_PATH` demandent 2019+), `sqlcmd`, Python **3.11** (TensorFlow n'existe pas pour
-Python 3.14) et un pilote ODBC SQL Server 17 ou 18.
+Prérequis : **SQL Server 2022 ou plus récent** (Express suffit), `sqlcmd`, **Python 3.11** et le pilote ODBC 18.
 
 ```powershell
-py -3.11 -m pip install -r ia\requirements.txt      # une seule fois
-.\deploy.ps1                                         # base + données + tests + IA + documentation
-py -3.11 dashboard\app.py                            # puis http://127.0.0.1:5000  (rapport : /rapport)
+py -3.11 -m pip install -r ia\requirements.txt
+.\deploy.ps1                                   # base + tests + IA + documentation (5 à 10 minutes)
+py -3.11 dashboard\app.py                      # puis ouvrir http://127.0.0.1:5000
 ```
 
-| Commande | Effet |
+Options : `.\deploy.ps1 -Serveur "MONPC\SQLEXPRESS"`, `-SansIA`, `-AvecScenarios`.
+Sans SQL Server, l'IA tourne sur l'instantané CSV : `py -3.11 -m ia.main --source csv --sans-ecriture`.
+
+## 5. Contenu du dépôt
+
+| Dossier | Contenu |
 |---|---|
-| `.\deploy.ps1 -SansIA` | Base de données seule (environ 2 min) |
-| `.\deploy.ps1 -AvecScenarios` | Joue aussi les 36 scénarios de démonstration |
-| `py -3.11 -m ia.main --source csv` | IA **sans SQL Server** (instantané `ia/donnees_demo/`) |
-| `EXEC test.sp_ExecuterTous;` | 47 tests unitaires T-SQL |
-| `EXEC pilotage.sp_TraitementQuotidien;` | Traitement quotidien (14 étapes) |
-| `EXEC pilotage.sp_MonteCarloSecheresse N'Test', 10, 180, 0.6, 1;` | Probabilité de passer sous le seuil critique |
-| `EXEC audit.sp_RapportPerformance;` / `EXEC audit.sp_Sauvegarder;` | Diagnostic DBA / sauvegarde vérifiée |
+| `database/` | `00` à `10` : base, tables, référentiels, fonctions, vues, triggers, procédures 5.1 et 5.2, IA, sécurité, génération des données ; `11` : tests unitaires ; `12` : scénarios de démonstration |
+| `ia/` | configuration, accès aux données, architectures, 7 tâches (8 modèles), registre, tests unitaires, résultats |
+| `dashboard/` | plateforme de supervision (Flask + Chart.js) |
+| `docs/` | architecture, état de l'art, scénarios, guide de soutenance, dictionnaire de données (généré) |
+| `presentation/` | présentation en anglais, répartition du travail entre les 9 membres (PDF) |
+| `outils/` | génération de la documentation depuis le catalogue SQL Server |
 
-⚠️ `deploy.ps1` **supprime puis recrée** la base `GestionEau`. `audit.sp_Sauvegarder` écrit un fichier
-`.bak` dans le dossier de sauvegarde par défaut de l'instance.
+## 6. Limites
 
-## 6. Structure
-
-```
-├── deploy.ps1                         déploiement complet, journalisé dans logs/
-├── database/                          14 scripts T-SQL, exécutés dans l'ordre
-│   ├── 00 … 10                        base, tables, référentiels, fonctions, vues, triggers, procédures,
-│   │                                  orchestration, simulation, sécurité, génération des données
-│   ├── 11_modules_avances.sql         v2.1 SPI, IWA/ILI, transferts, compteurs, dérive · v2.2 FAO-56, mix,
-│   │                                  crues, envasement, Monte-Carlo, tournées, carbone · v2.3 graphe,
-│   │                                  notifications, outils DBA
-│   ├── 12_tests_unitaires.sql         framework de tests et 47 tests
-│   └── 13_scenarios_demo.sql          36 scénarios problème → solution
-├── ia/                                TensorFlow / Keras 3 : 6 tâches, 8 réseaux, registre, explicabilité, 19 tests
-├── dashboard/                         Flask + Chart.js (local, hors ligne) : 11 onglets, rapport imprimable
-├── outils/generer_docs.py             documentation générée depuis le catalogue SQL
-├── docs/                              architecture, état de l'art, scénarios, soutenance, dictionnaire, modèle
-└── archive/v1/                        première version du projet
-```
-
-## 7. Notions couvertes
-
-**Bases de données avancées** : schémas et moindre privilège · **tables temporelles** · **Dynamic Data
-Masking** · **Row-Level Security** · index couvrants, **filtrés**, **columnstore** · **vue indexée** ·
-fonctions scalaires, **inline**, multi-instructions · **CTE récursive** et **tables de graphe**
-(`MATCH`, `SHORTEST_PATH`) · fonctions de fenêtre (`LAG`, `LEAD`, `RANK`, sommes cumulées,
-`PERCENTILE_CONT`, `STDEV OVER`) · `GROUPING SETS` · `PIVOT` · `MERGE` + `OUTPUT` · **transactions
-imbricables** (`SAVE TRANSACTION`, `XACT_STATE`) · verrous `UPDLOCK`, `HOLDLOCK`, **`READPAST`** (file
-d'attente) · `TRY/CATCH/THROW` · triggers `AFTER`, `INSTEAD OF` et **DDL** · **JSON** · SQL dynamique
-paramétré · **optimisation** : ordre de mérite, glouton, rangement en boîtes, Monte-Carlo ·
-**trigonométrie FAO-56** et formule IWA en T-SQL · **Query Store**, DMV, `DBCC CHECKDB`, `BACKUP ...
-CHECKSUM` · **optimisation mesurée** (fonction scalaire → inline : ×16) · tests unitaires automatisés.
-
-**Deep Learning** : MLP (régression, classification) · **LSTM, GRU, CNN 1D** en concurrence ·
-**apprentissage résiduel** · **Transformer** (attention multi-têtes, encodage de position appris) ·
-**régression quantile** (perte pinball, quantiles monotones) · **autoencodeur** + **k-means** · modèle
-de comportement normal (Huber, apprentissage robuste, lissage) · arrêt précoce · pondération des classes ·
-seuil F2 · **explicabilité** par permutation · **validation croisée temporelle** · découpages sans fuite
-d'information · registre de modèles · **surveillance de dérive** · mise en production dans la base.
-
-## 8. Limites et perspectives
-
-- **Données simulées** : il faut ré-entraîner et réévaluer sur des mesures réelles.
-- Simplifications assumées et documentées : SPI en approximation normale (la loi gamma demande 30 ans
-  d'historique), écart Tmax − Tmin paramétré pour Hargreaves, seuils ILI 4 et 8 propres au projet,
-  coûts et facteur CO₂ indicatifs, liaisons de transfert hypothétiques.
-- Perspectives : réseaux de neurones sur graphes pour localiser les fuites, apprentissage par
-  renforcement pour les lâchers, optimisation pluriannuelle du mix (programmation linéaire), régression
-  quantile conforme, données satellitaires d'enneigement.
-
-## 9. Documentation
-
-[Architecture](docs/ARCHITECTURE.md) · [État de l'art et sources](docs/ETAT_DE_L_ART.md) · [36 scénarios](docs/SCENARIOS.md) ·
-[Guide de soutenance](docs/GUIDE_SOUTENANCE.md) · [Dictionnaire de données](docs/DICTIONNAIRE_DONNEES.md) ·
-[Modèle de données](docs/MODELE_DONNEES.md) · [Inventaire des objets](docs/INVENTAIRE_OBJETS.md) ·
-[Résultats de l'IA](ia/resultats/RESULTATS_IA.md)
+- Les données sont simulées. Sur des mesures réelles, les erreurs seront plus grandes et les modèles devront être réentraînés.
+  La surveillance de dérive (`ia.sp_SurveillerDerive`) est prévue pour cela.
+- La turbidité au captage dépend surtout de la pluie à venir. Sans prévision météorologique en entrée, l'IA ne bat
+  pas nettement la persistance sur ce paramètre à J+1 ; elle la bat sur l'ammonium et le COT.
+- La station souterraine n'est pas optimisée par l'IA : ses doses n'ont presque pas varié dans l'historique,
+  donc leur effet n'est pas apprenable. La règle y reste appliquée.
+- Le point de référence amont reste exposé. Par temps sec, une anomalie à cet endroit ouvre un incident sans source
+  connue (1 cas sur la période de test). C'est voulu : une pollution venant d'en dehors du bassin suivi doit être
+  signalée.
+- Le jumeau numérique est un modèle simplifié de la filière. Il sert de pilote virtuel pour l'évaluation et ne
+  remplace pas des essais réels.

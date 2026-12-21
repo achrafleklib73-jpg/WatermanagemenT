@@ -1,237 +1,225 @@
 /* =====================================================================================
-   SIGIE — Fichier 05 : triggers (surveillance automatique et intégrité métier)
-   Notions : AFTER INSERT / UPDATE, INSTEAD OF DELETE, tables inserted/deleted,
-             INSERT ... OUTPUT INTO, seuils lus dans ref.Parametre, anti-doublons.
+   SIGIE-Q — Fichier 05 : déclencheurs
+   Tous les déclencheurs sont ensemblistes (aucun curseur) : un INSERT de 10 000 lignes est traité
+   en une seule passe. Pendant le chargement initial (fichier 10), SESSION_CONTEXT('chargement_masse') = 1
+   coupe la génération d'alertes ; les calculs sont alors faits en lot à la fin du chargement.
    ===================================================================================== */
 SET NOCOUNT ON;
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 GO
-USE GestionEau;
+USE QualiteEau;
 GO
 
--- T1. Barrage : niveau bas / critique + déversement (barrage plein, crue)
-CREATE OR ALTER TRIGGER hydro.trg_MesureBarrage_Alerte
-ON hydro.Mesure_Barrage
-AFTER INSERT
+/* ---------------------------------------------------------------- Résultats de laboratoire */
+/* Calcule la conformité et la classe de qualité ; lève une alerte pour chaque non-conformité
+   de l'eau distribuée (critique si microbiologie, métal ou nitrates) et chaque dépassement en ressource. */
+CREATE OR ALTER TRIGGER mesure.trg_Resultat_Conformite
+ON mesure.Resultat_Analyse
+AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    INSERT INTO pilotage.Alerte (date_concernee, categorie, niveau, id_region, id_barrage, message)
-    SELECT i.date_mesure, x.categorie,
-           CASE x.categorie WHEN 'NIVEAU_CRITIQUE' THEN 'Critique' ELSE 'Attention' END,
-           b.id_region, b.id_barrage,
-           CONCAT(N'Barrage ', b.nom, N' : taux de remplissage ', t.taux, N' % (seuil ',
-                  CASE x.categorie WHEN 'NIVEAU_CRITIQUE' THEN b.seuil_critique_pct ELSE b.seuil_alerte_pct END, N' %)')
-    FROM inserted i
-    JOIN hydro.Barrage b ON b.id_barrage = i.id_barrage
-    CROSS APPLY (SELECT CAST(i.volume_mm3 * 100.0 / b.capacite_mm3 AS DECIMAL(5,2)) AS taux) t
-    CROSS APPLY (SELECT CASE WHEN t.taux < b.seuil_critique_pct THEN 'NIVEAU_CRITIQUE' ELSE 'NIVEAU_BAS' END AS categorie) x
-    WHERE t.taux < b.seuil_alerte_pct
-      AND NOT EXISTS (SELECT 1 FROM pilotage.Alerte a
-                      WHERE a.id_barrage = b.id_barrage AND a.categorie = x.categorie AND a.traitee = 0);
+    IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
+    IF TRIGGER_NESTLEVEL(@@PROCID) > 1 RETURN;      -- notre propre UPDATE ci-dessous
 
-    INSERT INTO pilotage.Alerte (date_concernee, categorie, niveau, id_region, id_barrage, message)
-    SELECT i.date_mesure, 'DEVERSEMENT', 'Critique', b.id_region, b.id_barrage,
-           CONCAT(N'Barrage ', b.nom, N' plein : ', i.deversement_mm3,
-                  N' Mm³ évacués. Prévenir les communes en aval (risque d''inondation).')
+    UPDATE r
+    SET est_conforme   = mesure.fn_EstConforme(r.id_parametre, terrain.fn_UsagePoint(pt.type_point), r.valeur),
+        classe_qualite = IIF(pt.type_point IN ('SORTIE_STATION','RESEAU'), NULL, mesure.fn_ClasseQualite(r.id_parametre, r.valeur))
+    FROM mesure.Resultat_Analyse r
+    JOIN inserted i ON i.id_prelevement = r.id_prelevement AND i.id_parametre = r.id_parametre
+    JOIN mesure.Prelevement p ON p.id_prelevement = r.id_prelevement
+    JOIN terrain.Point_Surveillance pt ON pt.id_point = p.id_point;
+
+    IF CAST(SESSION_CONTEXT(N'chargement_masse') AS INT) = 1 RETURN;
+
+    INSERT INTO pilotage.Alerte (date_alerte, categorie, niveau, origine, id_point, id_station, message)
+    SELECT COALESCE(p.date_resultat, p.date_prelevement),
+           IIF(v.usage = 'EAU_POTABLE', IIF(pq.famille = 'MICROBIOLOGIQUE', 'MICROBIOLOGIE', 'NON_CONFORMITE'), 'DEPASSEMENT'),
+           IIF(v.usage = 'EAU_POTABLE' AND (pq.famille IN ('MICROBIOLOGIQUE','METAL') OR pq.code IN ('NO3','PEST','MCLR')), 'Critique', 'Attention'),
+           'LABO', pt.id_point, pt.id_station,
+           CONCAT(pq.nom, N' = ', FORMAT(r.valeur, 'G6'), N' ', pq.unite, N' au point ', pt.code,
+                  N' (limite ', COALESCE(FORMAT(n.valeur_max, 'G6'), CONCAT(N'min ', FORMAT(n.valeur_min, 'G6'))), N', ', n.reference, N')')
     FROM inserted i
-    JOIN hydro.Barrage b ON b.id_barrage = i.id_barrage
-    WHERE i.deversement_mm3 > 0
-      AND NOT EXISTS (SELECT 1 FROM pilotage.Alerte a
-                      WHERE a.id_barrage = b.id_barrage AND a.categorie = 'DEVERSEMENT' AND a.traitee = 0);
+    JOIN mesure.Resultat_Analyse r ON r.id_prelevement = i.id_prelevement AND r.id_parametre = i.id_parametre
+    JOIN mesure.Prelevement p ON p.id_prelevement = r.id_prelevement
+    JOIN terrain.Point_Surveillance pt ON pt.id_point = p.id_point
+    JOIN ref.Parametre_Qualite pq ON pq.id_parametre = r.id_parametre
+    CROSS APPLY (SELECT terrain.fn_UsagePoint(pt.type_point) AS usage) v
+    JOIN ref.Norme n ON n.id_parametre = r.id_parametre AND n.usage = v.usage
+    WHERE r.est_conforme = 0;
 END;
 GO
 
--- T2. INSTEAD OF DELETE : l'historique des barrages est une donnée réglementaire, on ne le supprime pas
-CREATE OR ALTER TRIGGER hydro.trg_MesureBarrage_ProtegerHistorique
-ON hydro.Mesure_Barrage
+/* Les résultats VALIDÉS sont la preuve sanitaire : on ne les supprime pas, sauf purge explicite. */
+CREATE OR ALTER TRIGGER mesure.trg_Resultat_Protection
+ON mesure.Resultat_Analyse
 INSTEAD OF DELETE
 AS
 BEGIN
     SET NOCOUNT ON;
-    INSERT INTO audit.Journal_Operation (operation, details)
-    SELECT 'SUPPRESSION_REFUSEE', CONCAT(N'Tentative de suppression de ', COUNT(*), N' mesure(s) de barrage')
-    FROM deleted
-    HAVING COUNT(*) > 0;
-    RAISERROR (N'Suppression interdite : l''historique des barrages est protégé (voir audit.Journal_Operation).', 10, 1);
+    IF CAST(SESSION_CONTEXT(N'purge_autorisee') AS INT) = 1
+       OR NOT EXISTS (SELECT 1 FROM deleted d JOIN mesure.Prelevement p ON p.id_prelevement = d.id_prelevement WHERE p.statut = 'VALIDE')
+    BEGIN
+        DELETE r FROM mesure.Resultat_Analyse r JOIN deleted d ON d.id_prelevement = r.id_prelevement AND d.id_parametre = r.id_parametre;
+        RETURN;
+    END;
+    THROW 50010, N'Suppression refusée : un résultat de laboratoire validé ne peut pas être supprimé (traçabilité sanitaire).', 1;
 END;
 GO
 
--- T3. Pluie : fortes pluies => risque de crue
-CREATE OR ALTER TRIGGER hydro.trg_Pluviometrie_Crue
-ON hydro.Pluviometrie
+/* ---------------------------------------------------------------- Sondes */
+/* Contrôle de plausibilité : valeur physiquement impossible ou figée -> donnée SUSPECTE + alerte capteur. */
+CREATE OR ALTER TRIGGER mesure.trg_Sonde_Plausibilite
+ON mesure.Mesure_Sonde
+AFTER INSERT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
+
+    DECLARE @suspects TABLE (id_point INT, date_mesure DATE, motif NVARCHAR(200));
+    INSERT INTO @suspects
+    SELECT i.id_point, i.date_mesure,
+           CONCAT_WS(N' ; ',
+             IIF(i.ph NOT BETWEEN 4 AND 11, N'pH hors plage physique', NULL),
+             IIF(i.turbidite_ntu > 3000, N'turbidité hors plage', NULL),
+             IIF(i.oxygene_mg_l > 20, N'oxygène sursaturé improbable', NULL),
+             IIF(i.temperature_c NOT BETWEEN 0 AND 40, N'température hors plage', NULL),
+             IIF(f.nb_identiques >= 4, N'conductivité figée depuis 5 jours (capteur bloqué)', NULL))
+    FROM inserted i
+    OUTER APPLY (SELECT COUNT(*) AS nb_identiques FROM mesure.Mesure_Sonde s
+                 WHERE s.id_point = i.id_point AND s.date_mesure BETWEEN DATEADD(DAY, -4, i.date_mesure) AND DATEADD(DAY, -1, i.date_mesure)
+                   AND s.conductivite_us = i.conductivite_us) f
+    WHERE i.ph NOT BETWEEN 4 AND 11 OR i.turbidite_ntu > 3000 OR i.oxygene_mg_l > 20
+       OR i.temperature_c NOT BETWEEN 0 AND 40 OR f.nb_identiques >= 4;
+
+    IF NOT EXISTS (SELECT 1 FROM @suspects) RETURN;
+
+    UPDATE s SET statut_donnee = 'SUSPECTE'
+    FROM mesure.Mesure_Sonde s JOIN @suspects x ON x.id_point = s.id_point AND x.date_mesure = s.date_mesure;
+
+    IF CAST(SESSION_CONTEXT(N'chargement_masse') AS INT) = 1 RETURN;
+
+    INSERT INTO pilotage.Alerte (date_alerte, categorie, niveau, origine, id_point, message)
+    SELECT x.date_mesure, 'DONNEE_CAPTEUR', 'Attention', 'TRIGGER', x.id_point,
+           CONCAT(N'Sonde ', p.code, N' : ', x.motif, N'. Vérifier et étalonner.')
+    FROM @suspects x JOIN terrain.Point_Surveillance p ON p.id_point = x.id_point;
+END;
+GO
+
+/* ---------------------------------------------------------------- Production */
+/* Chaque journée d'exploitation devient un LOT, déclaré conforme ou non aux normes de l'eau distribuée.
+   Un lot non conforme lève une alerte critique à destination de la station. */
+CREATE OR ALTER TRIGGER traitement.trg_Exploitation_Lot
+ON traitement.Exploitation
 AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @seuil DECIMAL(6,2) = ref.fn_Param('SEUIL_CRUE_MM'),
-            @seuil_crit DECIMAL(6,2) = ref.fn_Param('SEUIL_CRUE_CRITIQUE_MM');
+    IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
 
-    INSERT INTO pilotage.Alerte (date_concernee, categorie, niveau, id_region, message)
-    SELECT i.date_mesure, 'CRUE',
-           CASE WHEN MAX(i.pluie_mm) >= @seuil_crit THEN 'Critique' ELSE 'Attention' END,
-           s.id_region,
-           CONCAT(N'Fortes pluies (', r.nom, N') : jusqu''à ', MAX(i.pluie_mm),
-                  N' mm en 24 h. Surveiller les oueds et préparer les lâchers préventifs.')
-    FROM inserted i
-    JOIN hydro.Station_Meteo s ON s.id_station = i.id_station
-    JOIN ref.Region r ON r.id_region = s.id_region
-    WHERE i.pluie_mm >= @seuil
-      AND NOT EXISTS (SELECT 1 FROM pilotage.Alerte a
-                      WHERE a.categorie = 'CRUE' AND a.id_region = s.id_region AND a.date_concernee = i.date_mesure)
-    GROUP BY i.date_mesure, s.id_region, r.nom;
+    DECLARE @lots TABLE (id_station INT, date_production DATE, volume_m3 INT, motif NVARCHAR(300));
+    INSERT INTO @lots
+    SELECT i.id_station, i.date_exploitation, i.volume_produit_m3,
+           NULLIF(CONCAT_WS(N', ',
+             IIF(i.turbidite_traitee > 1, CONCAT(N'turbidité ', i.turbidite_traitee, N' NTU'), NULL),
+             IIF(i.ecoli_traite > 0, CONCAT(N'E. coli ', i.ecoli_traite, N' UFC/100 mL'), NULL),
+             IIF(i.nitrates_traite > 50, CONCAT(N'nitrates ', i.nitrates_traite, N' mg/L'), NULL),
+             IIF(i.thm_ug_l > 100, CONCAT(N'THM ', i.thm_ug_l, N' µg/L'), NULL),
+             IIF(i.aluminium_ug_l > 200, CONCAT(N'aluminium ', i.aluminium_ug_l, N' µg/L'), NULL),
+             IIF(i.pesticides_traite_ug_l > 0.5, CONCAT(N'pesticides ', i.pesticides_traite_ug_l, N' µg/L'), NULL),
+             IIF(i.chlore_residuel_mg_l < 0.1, N'chlore résiduel insuffisant', NULL)), N'')
+    FROM inserted i;
+
+    MERGE traitement.Lot_Production AS t
+    USING @lots AS s ON t.id_station = s.id_station AND t.date_production = s.date_production
+    WHEN MATCHED THEN UPDATE SET volume_m3 = s.volume_m3, conforme = IIF(s.motif IS NULL, 1, 0), motif_non_conformite = s.motif
+    WHEN NOT MATCHED THEN INSERT (id_station, date_production, volume_m3, conforme, motif_non_conformite)
+                          VALUES (s.id_station, s.date_production, s.volume_m3, IIF(s.motif IS NULL, 1, 0), s.motif);
+
+    IF CAST(SESSION_CONTEXT(N'chargement_masse') AS INT) = 1 RETURN;
+
+    INSERT INTO pilotage.Alerte (date_alerte, categorie, niveau, origine, id_station, message)
+    SELECT l.date_production, 'TRAITEMENT', 'Critique', 'TRIGGER', l.id_station,
+           CONCAT(N'Lot non conforme à ', st.code, N' le ', FORMAT(l.date_production, 'dd/MM/yyyy'), N' : ', l.motif)
+    FROM @lots l JOIN traitement.Station st ON st.id_station = l.id_station
+    WHERE l.motif IS NOT NULL;
 END;
 GO
 
--- T4. Consommation au-dessus du quota (fuite, gaspillage, non-respect du rationnement)
-CREATE OR ALTER TRIGGER distrib.trg_Consommation_Surconsommation
-ON distrib.Consommation_Quotidienne
+/* ---------------------------------------------------------------- Alertes -> notifications */
+/* Chaque alerte est routée vers les abonnés concernés (catégorie, niveau minimal, station).
+   La file d'attente est consommée par pilotage.sp_EnvoyerNotifications (UPDLOCK, READPAST). */
+CREATE OR ALTER TRIGGER pilotage.trg_Alerte_Notification
+ON pilotage.Alerte
 AFTER INSERT
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @seuil DECIMAL(6,2) = ref.fn_Param('SEUIL_SURCONSO_PCT') / 100.0,
-            @seuil_crit DECIMAL(6,2) = ref.fn_Param('SEUIL_SURCONSO_CRITIQUE_PCT') / 100.0;
-
-    INSERT INTO pilotage.Alerte (date_concernee, categorie, niveau, id_region, id_zone, message)
-    SELECT i.date_conso, 'SURCONSOMMATION',
-           CASE WHEN i.volume_m3 > z.besoin_ref_m3_jour * z.coef_restriction * @seuil_crit THEN 'Critique' ELSE 'Attention' END,
-           z.id_region, z.id_zone,
-           CONCAT(N'Zone ', z.nom, N' : ', FORMAT(i.volume_m3, 'N0', 'fr-FR'), N' m³ consommés pour un quota de ',
-                  FORMAT(z.besoin_ref_m3_jour * z.coef_restriction, 'N0', 'fr-FR'), N' m³. Vérifier fuites / gaspillage.')
+    INSERT INTO pilotage.Notification (id_alerte, id_abonnement)
+    SELECT i.id_alerte, ab.id_abonnement
     FROM inserted i
-    JOIN distrib.Zone_Consommation z ON z.id_zone = i.id_zone
-    WHERE i.volume_m3 > z.besoin_ref_m3_jour * z.coef_restriction * @seuil
-      AND NOT EXISTS (SELECT 1 FROM pilotage.Alerte a
-                      WHERE a.id_zone = z.id_zone AND a.categorie = 'SURCONSOMMATION' AND a.traitee = 0
-                        AND a.date_concernee > DATEADD(DAY, -7, i.date_conso));
+    JOIN pilotage.Abonnement_Alerte ab
+      ON (ab.categorie IS NULL OR ab.categorie = i.categorie)
+     AND (ab.id_station IS NULL OR ab.id_station = i.id_station
+          OR ab.id_station = (SELECT id_station FROM terrain.Point_Surveillance p WHERE p.id_point = i.id_point))
+     AND CASE i.niveau WHEN 'Critique' THEN 3 WHEN 'Attention' THEN 2 ELSE 1 END
+      >= CASE ab.niveau_min WHEN 'Critique' THEN 3 WHEN 'Attention' THEN 2 ELSE 1 END;
 END;
 GO
 
--- T5. Nappe : met à jour le niveau courant et alerte si la profondeur critique est atteinte
-CREATE OR ALTER TRIGGER hydro.trg_MesureNappe_Suivi
-ON hydro.Mesure_Nappe
-AFTER INSERT
-AS
-BEGIN
-    SET NOCOUNT ON;
-    UPDATE n SET profondeur_actuelle_m = d.profondeur_m
-    FROM hydro.Nappe n
-    JOIN (SELECT id_nappe, profondeur_m,
-                 ROW_NUMBER() OVER (PARTITION BY id_nappe ORDER BY date_mesure DESC) AS rn
-          FROM inserted) d ON d.id_nappe = n.id_nappe AND d.rn = 1;
-
-    INSERT INTO pilotage.Alerte (date_concernee, categorie, niveau, id_region, id_nappe, message)
-    SELECT i.date_mesure, 'NAPPE_SUREXPLOITEE', 'Critique', n.id_region, n.id_nappe,
-           CONCAT(n.nom, N' : niveau d''eau à ', CAST(i.profondeur_m AS DECIMAL(7,2)),
-                  N' m de profondeur (seuil critique ', n.profondeur_critique_m, N' m). Limiter les forages.')
-    FROM inserted i
-    JOIN hydro.Nappe n ON n.id_nappe = i.id_nappe
-    WHERE i.profondeur_m >= n.profondeur_critique_m
-      AND NOT EXISTS (SELECT 1 FROM pilotage.Alerte a
-                      WHERE a.id_nappe = n.id_nappe AND a.categorie = 'NAPPE_SUREXPLOITEE' AND a.niveau = 'Critique' AND a.traitee = 0);
-END;
-GO
-
--- T6. Qualité : calcule la conformité, alerte, et ouvre une intervention en cas de contamination
-CREATE OR ALTER TRIGGER qualite.trg_Analyse_Conformite
-ON qualite.Analyse
-AFTER INSERT, UPDATE
-AS
-BEGIN
-    SET NOCOUNT ON;
-    DECLARE @eval TABLE (id_analyse BIGINT PRIMARY KEY, id_point INT, date_prelevement DATE,
-                         nc NVARCHAR(200), coliformes INT, deja_non_conforme BIT);
-    DECLARE @alertes TABLE (id_alerte BIGINT, id_point INT, id_region INT, niveau VARCHAR(10));
-
-    INSERT INTO @eval
-    SELECT i.id_analyse, i.id_point, i.date_prelevement,
-           qualite.fn_NonConformites(i.ph, i.turbidite_ntu, i.chlore_mgl, i.nitrates_mgl, i.conductivite_uscm, i.coliformes_ufc),
-           i.coliformes_ufc,
-           CASE WHEN d.statut = 'NON_CONFORME' THEN 1 ELSE 0 END
-    FROM inserted i
-    LEFT JOIN deleted d ON d.id_analyse = i.id_analyse;
-
-    UPDATE a
-    SET statut = CASE WHEN e.nc IS NOT NULL THEN 'NON_CONFORME'
-                      WHEN e.coliformes IS NULL THEN 'EN_ATTENTE_LABO'
-                      ELSE 'CONFORME' END,
-        non_conformites = e.nc
-    FROM qualite.Analyse a
-    JOIN @eval e ON e.id_analyse = a.id_analyse;
-
-    INSERT INTO pilotage.Alerte (date_concernee, categorie, niveau, id_region, id_point, message)
-    OUTPUT inserted.id_alerte, inserted.id_point, inserted.id_region, inserted.niveau INTO @alertes
-    SELECT e.date_prelevement, 'QUALITE',
-           CASE WHEN e.coliformes > 0 OR e.nc LIKE N'%Nitrates%' THEN 'Critique' ELSE 'Attention' END,
-           p.id_region, p.id_point,
-           LEFT(CONCAT(N'Eau non conforme au point ', p.code, N' (', p.nom, N') : ', e.nc), 400)
-    FROM @eval e
-    JOIN qualite.Point_Controle p ON p.id_point = e.id_point
-    WHERE e.nc IS NOT NULL AND e.deja_non_conforme = 0
-      AND NOT EXISTS (SELECT 1 FROM pilotage.Alerte a
-                      WHERE a.id_point = e.id_point AND a.categorie = 'QUALITE' AND a.traitee = 0
-                        AND a.date_concernee = e.date_prelevement);
-
-    -- contamination bactérienne : intervention urgente (purge, rechloration, information des usagers)
-    INSERT INTO pilotage.Intervention (type_intervention, priorite, id_region, id_point, id_alerte, description)
-    SELECT 'QUALITE', 1, a.id_region, a.id_point, a.id_alerte,
-           N'Contamination bactérienne : purge du réseau, rechloration, analyse de contrôle sous 24 h.'
-    FROM @alertes a
-    JOIN @eval e ON e.id_point = a.id_point
-    WHERE e.coliformes > 0;
-END;
-GO
-
--- T7. Station d'épuration proche de la saturation (rejets d'eaux non traitées)
-CREATE OR ALTER TRIGGER assain.trg_TraitementSTEP_Saturation
-ON assain.Traitement_STEP
-AFTER INSERT
-AS
-BEGIN
-    SET NOCOUNT ON;
-    DECLARE @seuil DECIMAL(6,2) = ref.fn_Param('STEP_SATURATION_PCT') / 100.0;
-    INSERT INTO pilotage.Alerte (date_concernee, categorie, niveau, id_region, id_zone, message)
-    SELECT i.date_traitement, 'STEP_SATURATION',
-           CASE WHEN i.volume_entrant_m3 > s.capacite_m3_jour THEN 'Critique' ELSE 'Attention' END,
-           z.id_region, z.id_zone,
-           CONCAT(s.nom, N' chargée à ', CAST(i.volume_entrant_m3 * 100.0 / s.capacite_m3_jour AS DECIMAL(5,1)),
-                  N' % de sa capacité (', FORMAT(i.volume_entrant_m3 - i.volume_traite_m3, 'N0', 'fr-FR'), N' m³ non traités).')
-    FROM inserted i
-    JOIN assain.Station_Epuration s ON s.id_step = i.id_step
-    JOIN distrib.Zone_Consommation z ON z.id_zone = s.id_zone
-    WHERE i.volume_entrant_m3 > s.capacite_m3_jour * @seuil
-      AND NOT EXISTS (SELECT 1 FROM pilotage.Alerte a
-                      WHERE a.id_zone = z.id_zone AND a.categorie = 'STEP_SATURATION' AND a.traitee = 0
-                        AND a.date_concernee > DATEADD(DAY, -7, i.date_traitement));
-END;
-GO
-
--- T8. Cycle de vie d'une intervention : pas de réouverture ; la clôture traite l'alerte liée
-CREATE OR ALTER TRIGGER pilotage.trg_Intervention_Cycle
-ON pilotage.Intervention
+/* ---------------------------------------------------------------- Incidents : journal des décisions */
+CREATE OR ALTER TRIGGER pilotage.trg_Incident_Journal
+ON pilotage.Incident
 AFTER UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF EXISTS (SELECT 1 FROM inserted i JOIN deleted d ON d.id_intervention = i.id_intervention
-               WHERE d.statut = 'Cloturee' AND i.statut <> 'Cloturee')
-        THROW 50080, N'Une intervention clôturée ne peut pas être rouverte : créer une nouvelle intervention.', 1;
-
-    UPDATE a SET traitee = 1
-    FROM pilotage.Alerte a
-    JOIN inserted i ON i.id_alerte = a.id_alerte
-    JOIN deleted d ON d.id_intervention = i.id_intervention
-    WHERE i.statut = 'Cloturee' AND d.statut <> 'Cloturee';
-
-    INSERT INTO audit.Journal_Operation (operation, details)
-    SELECT 'INTERVENTION_' + UPPER(i.statut),
-           CONCAT(N'Intervention ', i.id_intervention, N' (', i.type_intervention, N') : ', d.statut, N' -> ', i.statut)
-    FROM inserted i
-    JOIN deleted d ON d.id_intervention = i.id_intervention
-    WHERE i.statut <> d.statut;
+    INSERT INTO audit.Journal_Operation (operation, objet, detail)
+    SELECT 'INCIDENT_STATUT', CONCAT(N'Incident ', i.id_incident),
+           (SELECT d.statut AS ancien, i.statut AS nouveau, i.id_source_presumee AS source FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)
+    FROM inserted i JOIN deleted d ON d.id_incident = i.id_incident
+    WHERE d.statut <> i.statut;
 END;
 GO
-PRINT N'05 — Triggers créés.';
+
+/* ---------------------------------------------------------------- Normes : traçabilité des changements */
+CREATE OR ALTER TRIGGER ref.trg_Norme_Journal
+ON ref.Norme
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT INTO audit.Journal_Operation (operation, objet, detail)
+    SELECT CASE WHEN d.id_norme IS NULL THEN 'NORME_AJOUT' WHEN i.id_norme IS NULL THEN 'NORME_SUPPRESSION' ELSE 'NORME_MODIFICATION' END,
+           CONCAT(pq.code, N' / ', COALESCE(i.usage, d.usage)),
+           (SELECT d.valeur_max AS ancien_max, i.valeur_max AS nouveau_max, COALESCE(i.reference, d.reference) AS reference
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)
+    FROM inserted i
+    FULL JOIN deleted d ON d.id_norme = i.id_norme
+    JOIN ref.Parametre_Qualite pq ON pq.id_parametre = COALESCE(i.id_parametre, d.id_parametre);
+END;
+GO
+
+/* ---------------------------------------------------------------- DDL : qui a modifié le schéma */
+IF EXISTS (SELECT 1 FROM sys.triggers WHERE name = 'trg_Journal_DDL' AND parent_class = 0)
+    DROP TRIGGER trg_Journal_DDL ON DATABASE;
+GO
+CREATE TRIGGER trg_Journal_DDL
+ON DATABASE
+FOR DDL_TABLE_EVENTS, DDL_VIEW_EVENTS, DDL_PROCEDURE_EVENTS, DDL_FUNCTION_EVENTS, DDL_TRIGGER_EVENTS, DDL_INDEX_EVENTS
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @e XML = EVENTDATA();
+    INSERT INTO audit.Journal_DDL (utilisateur, evenement, objet, commande)
+    VALUES (@e.value('(/EVENT_INSTANCE/LoginName)[1]', 'SYSNAME'),
+            @e.value('(/EVENT_INSTANCE/EventType)[1]', 'NVARCHAR(100)'),
+            CONCAT(@e.value('(/EVENT_INSTANCE/SchemaName)[1]', 'SYSNAME'), N'.', @e.value('(/EVENT_INSTANCE/ObjectName)[1]', 'SYSNAME')),
+            LEFT(@e.value('(/EVENT_INSTANCE/TSQLCommand/CommandText)[1]', 'NVARCHAR(MAX)'), 4000));
+END;
+GO
+
+PRINT N'05 — Déclencheurs créés.';
 GO

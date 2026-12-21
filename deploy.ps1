@@ -1,20 +1,22 @@
 ﻿<#
 .SYNOPSIS
-    Déploiement complet de SIGIE (Système Intégré de Gestion Intelligente de l'Eau).
+    Déploiement complet de SIGIE-Q — Partie 5 : surveillance prédictive de la qualité de l'eau,
+    traçabilité des pollutions (5.1) et optimisation adaptative de la production d'eau potable (5.2).
 
 .DESCRIPTION
-    1. Crée la base GestionEau (fichiers database\00 à 10) : schémas, tables, fonctions, vues,
-       triggers, procédures, sécurité, puis 2 ans de données simulées.
-    2. Exécute les tests unitaires T-SQL (fichier 12).
-    3. Entraîne les réseaux de neurones et écrit prévisions / scores dans la base (ia\).
-    4. Lance le traitement quotidien (les sorties de l'IA deviennent alertes et interventions).
+    1. Crée la base QualiteEau (fichiers database\00 à 10) : schémas, tables, fonctions, vues,
+       triggers, procédures, sécurité, puis 2 ans de données simulées avec vérité terrain.
+    2. Exécute les tests unitaires T-SQL (fichier 11).
+    3. Entraîne les 8 réseaux de neurones, écrit prévisions / scores / traçages / recommandations
+       dans la base, puis rejoue la chaîne de décision T-SQL sur la période de test.
+    4. Exécute les tests unitaires Python.
     5. Génère la documentation technique (dictionnaire de données, modèle relationnel).
     Toutes les sorties sont conservées dans logs\.
 
 .EXAMPLE
     .\deploy.ps1
     .\deploy.ps1 -Serveur "localhost\SQLEXPRESS" -SansIA
-    .\deploy.ps1 -AvecScenarios        # joue aussi les 20 scénarios de démonstration
+    .\deploy.ps1 -AvecScenarios        # joue aussi les 9 scénarios de démonstration (fichier 12)
 #>
 param(
     [string]$Serveur = "localhost\SQLEXPRESS",
@@ -55,7 +57,7 @@ function Invoke-FichierSql([System.IO.FileInfo]$fichier) {
     $duree = [int]((Get-Date) - $debut).TotalSeconds
     Add-Content -Path $journal -Value (Get-Content $sortie -Encoding UTF8) -Encoding UTF8
     if ($code -ne 0) {
-        Get-Content $sortie -Encoding UTF8 | Select-String "Msg|Message|niveau 1[1-9]" | Select-Object -First 10 | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
+        Get-Content $sortie -Encoding UTF8 | Select-String "Msg|Message|niveau 1[1-9]|ECHEC" | Select-Object -First 10 | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
         Stop-Deploiement "$($fichier.Name) (code $code)"
     }
     Write-Host ("   OK  {0,-40} {1,4} s" -f $fichier.Name, $duree)
@@ -63,42 +65,37 @@ function Invoke-FichierSql([System.IO.FileInfo]$fichier) {
 }
 
 # ---------------------------------------------------------------- 0. Prérequis
-Write-Etape "SIGIE — déploiement sur $Serveur"
+Write-Etape "SIGIE-Q (partie 5) — déploiement sur $Serveur"
 if (-not (Get-Command sqlcmd -ErrorAction SilentlyContinue)) { Stop-Deploiement "sqlcmd introuvable (installer les outils SQL Server)." }
 & sqlcmd -S $Serveur -E -l 10 -b -Q "SET NOCOUNT ON; SELECT 1" | Out-Null
 if ($LASTEXITCODE -ne 0) { Stop-Deploiement "connexion impossible à $Serveur." }
 
 # ---------------------------------------------------------------- 1. Base de données
-Write-Etape "1/5  Base de données (création + 2 ans de données simulées, 2 à 4 minutes)"
+Write-Etape "1/5  Base QualiteEau (création + 2 ans de données simulées, 3 à 4 minutes)"
 $fichiers = Get-ChildItem (Join-Path $racine "database") -Filter "*.sql" | Sort-Object Name |
-            Where-Object { $_.Name -match "^(0\d|1[01])_" }
+            Where-Object { $_.Name -match "^(0\d|10)_" }
 foreach ($f in $fichiers) { Invoke-FichierSql $f | Out-Null }
 
-# ---------------------------------------------------------------- 2. Tests unitaires
+# ---------------------------------------------------------------- 2. Tests unitaires T-SQL
 if (-not $SansTests) {
     Write-Etape "2/5  Tests unitaires T-SQL"
-    $sortie = Invoke-FichierSql (Get-Item (Join-Path $racine "database\12_tests_unitaires.sql"))
+    $sortie = Invoke-FichierSql (Get-Item (Join-Path $racine "database\11_tests_unitaires.sql"))
     $bilan = Get-Content $sortie -Encoding UTF8 | Select-String "^\s*\d+\s+\d+\s+\d+\s*$" | Select-Object -Last 1
-    $echecs = Get-Content $sortie -Encoding UTF8 | Select-String "ECHEC"
+    $echecs = Get-Content $sortie -Encoding UTF8 | Select-String "\bECHEC\b" | Where-Object { "$_" -notmatch "^\s*\d+\s+\d+\s+\d+\s*$" }
     if ($echecs) { $echecs | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }; Stop-Deploiement "tests unitaires en échec" }
     Write-Host "   tests / réussis / échoués : $($bilan.ToString().Trim())" -ForegroundColor Green
 }
 
 # ---------------------------------------------------------------- 3-4. Intelligence artificielle
 if (-not $SansIA) {
-    Write-Etape "3/5  Intelligence artificielle : entraînement, écriture dans la base, traitement quotidien"
+    Write-Etape "3/5  IA : entraînement des 8 modèles, écriture dans la base, rejeu de la chaîne de décision (8 à 12 minutes)"
     Push-Location $racine
     & $Python $VersionPython -m ia.main --source sql --serveur $Serveur --exporter-csv 2>&1 |
-        Where-Object { "$_" -notmatch "absl|oneDNN|GPU support|^\s*$" } |
+        Where-Object { "$_" -notmatch "absl|oneDNN|GPU support|tensorflow|^\s*$" } |
         ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $dossierLogs "${horodatage}_ia.txt")
     $codeIA = $LASTEXITCODE
     Pop-Location
     if ($codeIA -ne 0) { Stop-Deploiement "intelligence artificielle (code $codeIA). Voir logs\${horodatage}_ia.txt ; dépendances : $Python $VersionPython -m pip install -r ia\requirements.txt" }
-
-    Write-Etape "     Rejeu de la détection de fuites sur 120 jours (historique des interventions IA)"
-    & sqlcmd -S $Serveur -E -I -b -f 65001 -W -s "|" -d GestionEau -Q "EXEC ia.sp_RejouerDetection @nb_jours = 120;" |
-        Tee-Object -FilePath (Join-Path $dossierLogs "${horodatage}_rejeu_fuites.txt") | Select-Object -Last 3 | ForEach-Object { "   $_" }
-    if ($LASTEXITCODE -ne 0) { Stop-Deploiement "rejeu de la détection de fuites" }
 
     Write-Etape "4/5  Tests unitaires Python"
     Push-Location $racine
@@ -116,9 +113,9 @@ Push-Location $racine
 Pop-Location
 
 if ($AvecScenarios) {
-    Write-Etape "Scénarios de démonstration (13_scenarios_demo.sql)"
-    Invoke-FichierSql (Get-Item (Join-Path $racine "database\13_scenarios_demo.sql")) | Out-Null
+    Write-Etape "Scénarios de démonstration (12_scenarios_demo.sql)"
+    Invoke-FichierSql (Get-Item (Join-Path $racine "database\12_scenarios_demo.sql")) | Out-Null
 }
 
 $duree = [int]((Get-Date) - $debutGlobal).TotalSeconds
-Write-Etape "Terminé en $duree s. Tableau de bord : $Python $VersionPython dashboard\app.py  ->  http://127.0.0.1:5000"
+Write-Etape "Terminé en $duree s. Plateforme web : $Python $VersionPython dashboard\app.py  ->  http://127.0.0.1:5000"

@@ -1,10 +1,11 @@
 /* =====================================================================================
-   SIGIE — Système Intégré de Gestion Intelligente de l'Eau
-   Fichier 00 : création de la base et des schémas
+   SIGIE-Q — Surveillance prédictive de la qualité de l'eau et pilotage de la production
+   (Programme Smart Water, partie 5 : qualité, pollution, captage, traitement et production)
 
-   Cible     : SQL Server 2017 ou plus récent (testé sur SQL Server 2025 Express)
-   Exécution : deploy.ps1 (recommandé) ou SSMS, fichiers 00 -> 11 dans l'ordre.
-   ATTENTION : ce fichier SUPPRIME puis recrée la base GestionEau.
+   Fichier 00 : création de la base et des schémas
+   Cible     : SQL Server 2019 ou plus récent (testé sur SQL Server 2025 Express)
+   Exécution : deploy.ps1 (recommandé) ou SSMS / VS Code, fichiers 00 -> 10 dans l'ordre.
+   ATTENTION : ce fichier SUPPRIME puis recrée la base QualiteEau.
    ===================================================================================== */
 SET NOCOUNT ON;
 SET ANSI_NULLS ON;
@@ -12,44 +13,41 @@ SET QUOTED_IDENTIFIER ON;
 GO
 USE master;
 GO
-IF DB_ID(N'GestionEau') IS NOT NULL
+IF DB_ID(N'QualiteEau') IS NOT NULL
 BEGIN
-    ALTER DATABASE GestionEau SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-    DROP DATABASE GestionEau;
+    ALTER DATABASE QualiteEau SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+    DROP DATABASE QualiteEau;
 END;
 GO
-CREATE DATABASE GestionEau;
+CREATE DATABASE QualiteEau;
 GO
--- fichiers pré-dimensionnés : évite des dizaines d'auto-croissances pendant la génération des données
-ALTER DATABASE GestionEau MODIFY FILE (NAME = N'GestionEau',     SIZE = 256MB, FILEGROWTH = 64MB);
-ALTER DATABASE GestionEau MODIFY FILE (NAME = N'GestionEau_log', SIZE = 128MB, FILEGROWTH = 64MB);
-ALTER DATABASE GestionEau SET RECOVERY SIMPLE;
-ALTER DATABASE GestionEau SET READ_COMMITTED_SNAPSHOT ON;   -- lectures du tableau de bord sans bloquer les saisies
+ALTER DATABASE QualiteEau MODIFY FILE (NAME = N'QualiteEau',     SIZE = 192MB, FILEGROWTH = 64MB);
+ALTER DATABASE QualiteEau MODIFY FILE (NAME = N'QualiteEau_log', SIZE = 128MB, FILEGROWTH = 64MB);
+ALTER DATABASE QualiteEau SET RECOVERY SIMPLE;
+ALTER DATABASE QualiteEau SET READ_COMMITTED_SNAPSHOT ON;   -- le tableau de bord lit sans bloquer les saisies
 GO
-USE GestionEau;
+USE QualiteEau;
 GO
-/* Un schéma par domaine métier : droits attribuables par domaine, lisibilité du modèle. */
-CREATE SCHEMA ref      AUTHORIZATION dbo;   -- référentiels : régions, calendrier, paramètres
+/* Un schéma par domaine : droits attribuables par domaine, modèle lisible. */
+CREATE SCHEMA ref       AUTHORIZATION dbo;   -- référentiels : paramètres de qualité, normes, grille, calendrier
 GO
-CREATE SCHEMA hydro    AUTHORIZATION dbo;   -- ressources : pluie, neige, barrages, nappes
+CREATE SCHEMA terrain   AUTHORIZATION dbo;   -- bassin, masses d'eau, points de surveillance, sources de pollution, graphe
 GO
-CREATE SCHEMA distrib  AUTHORIZATION dbo;   -- distribution : zones, réseau, abonnés, facturation
+CREATE SCHEMA mesure    AUTHORIZATION dbo;   -- météo, sondes en continu, prélèvements et analyses de laboratoire
 GO
-CREATE SCHEMA mer      AUTHORIZATION dbo;   -- eau de mer : dessalement
+CREATE SCHEMA traitement AUTHORIZATION dbo;  -- stations, filière, exploitation, réactifs, équipements, lots produits (5.2)
 GO
-CREATE SCHEMA qualite  AUTHORIZATION dbo;   -- qualité sanitaire de l'eau
+CREATE SCHEMA reseau    AUTHORIZATION dbo;   -- réservoirs et secteurs desservis : traçabilité jusqu'au robinet
 GO
-CREATE SCHEMA assain   AUTHORIZATION dbo;   -- assainissement : épuration et réutilisation
+CREATE SCHEMA pilotage  AUTHORIZATION dbo;   -- incidents, alertes, interventions, notifications, décisions
 GO
-CREATE SCHEMA pilotage AUTHORIZATION dbo;   -- décision : alertes, allocations, interventions, KPI, scénarios
+CREATE SCHEMA ia        AUTHORIZATION dbo;   -- registre des modèles, prévisions, scores, recommandations
 GO
-CREATE SCHEMA ia       AUTHORIZATION dbo;   -- intelligence artificielle : modèles, entraînements, prévisions
+CREATE SCHEMA audit     AUTHORIZATION dbo;   -- journaux, erreurs, exécutions, contrôle des données
 GO
-CREATE SCHEMA audit    AUTHORIZATION dbo;   -- traçabilité : journaux, erreurs, exécutions
+CREATE SCHEMA secu      AUTHORIZATION dbo;   -- sécurité : prédicats Row-Level Security
 GO
-CREATE SCHEMA secu     AUTHORIZATION dbo;   -- sécurité : prédicats Row-Level Security
+CREATE SCHEMA test      AUTHORIZATION dbo;   -- tests unitaires automatisés
 GO
-CREATE SCHEMA test     AUTHORIZATION dbo;   -- tests unitaires automatisés
-GO
-PRINT N'00 — Base GestionEau et 11 schémas créés.';
+PRINT N'00 — Base QualiteEau et 10 schémas créés.';
 GO

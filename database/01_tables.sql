@@ -1,679 +1,609 @@
-/* =====================================================================================
-   SIGIE — Fichier 01 : tables, contraintes, index
-   Notions : clés primaires/étrangères, CHECK, DEFAULT, UNIQUE, colonnes calculées,
-             tables TEMPORELLES (historique automatique), DYNAMIC DATA MASKING,
-             index couvrants, index filtré, index COLUMNSTORE, contrainte ISJSON.
-   Unités   : barrages et nappes en Mm³ (millions de m³) ; distribution en m³.
+﻿/* =====================================================================================
+   SIGIE-Q — Fichier 01 : tables, contraintes et index
+   5.1 surveillance de la qualité et traçabilité des pollutions : ref, terrain, mesure
+   5.2 captage, traitement et production d'eau potable          : traitement, reseau
+   Décision et intelligence artificielle                         : pilotage, ia, audit, secu
    ===================================================================================== */
 SET NOCOUNT ON;
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 GO
-USE GestionEau;
+USE QualiteEau;
 GO
 
 /* =====================================================================================
-   1. RÉFÉRENTIELS (ref)
+   1. RÉFÉRENTIELS
    ===================================================================================== */
-CREATE TABLE ref.Region (
-    id_region   INT IDENTITY(1,1) CONSTRAINT PK_Region PRIMARY KEY,
-    code        CHAR(3)       NOT NULL CONSTRAINT UQ_Region_Code UNIQUE,
-    nom         NVARCHAR(100) NOT NULL CONSTRAINT UQ_Region_Nom UNIQUE,
-    population  INT           NULL
-);
-
-CREATE TABLE ref.Normale_Pluie (
-    id_region         INT NOT NULL CONSTRAINT FK_Normale_Region REFERENCES ref.Region(id_region),
-    mois              TINYINT NOT NULL CONSTRAINT CK_Normale_Mois CHECK (mois BETWEEN 1 AND 12),
-    pluie_normale_mm  DECIMAL(6,2) NOT NULL CONSTRAINT CK_Normale_Pluie CHECK (pluie_normale_mm >= 0),
-    CONSTRAINT PK_Normale_Pluie PRIMARY KEY (id_region, mois)
-);
-
--- Dimension calendrier : week-ends, jours fériés, Ramadan (influencent la consommation)
-CREATE TABLE ref.Calendrier (
-    date_jour      DATE        NOT NULL CONSTRAINT PK_Calendrier PRIMARY KEY,
-    annee          SMALLINT    NOT NULL,
-    mois           TINYINT     NOT NULL,
-    jour_semaine   TINYINT     NOT NULL,          -- 0 = lundi ... 6 = dimanche
-    est_weekend    BIT         NOT NULL,
-    est_ferie      BIT         NOT NULL CONSTRAINT DF_Cal_Ferie   DEFAULT 0,
-    libelle_ferie  NVARCHAR(60) NULL,
-    est_ramadan    BIT         NOT NULL CONSTRAINT DF_Cal_Ramadan DEFAULT 0,
-    saison         VARCHAR(10) NOT NULL CONSTRAINT CK_Cal_Saison CHECK (saison IN ('Hiver','Printemps','Ete','Automne'))
-);
-
--- Paramètres métier : les seuils ne sont pas codés en dur dans les triggers / procédures
-CREATE TABLE ref.Parametre (
-    cle          VARCHAR(50)   NOT NULL CONSTRAINT PK_Parametre PRIMARY KEY,
-    valeur       DECIMAL(18,4) NOT NULL,
-    unite        NVARCHAR(20)  NULL,
+CREATE TABLE ref.Parametre (                       -- paramètres de configuration (seuils, vitesses, coûts)
+    code         VARCHAR(40)   NOT NULL CONSTRAINT PK_Parametre PRIMARY KEY,
+    valeur       FLOAT         NOT NULL,
+    unite        NVARCHAR(30)  NULL,
     description  NVARCHAR(300) NOT NULL
 );
 
-/* =====================================================================================
-   2. RESSOURCES EN EAU (hydro) : pluie, montagne, barrages, nappes
-   ===================================================================================== */
-CREATE TABLE hydro.Station_Meteo (
-    id_station  INT IDENTITY(1,1) CONSTRAINT PK_Station PRIMARY KEY,
-    nom         NVARCHAR(100) NOT NULL CONSTRAINT UQ_Station_Nom UNIQUE,
-    id_region   INT NOT NULL CONSTRAINT FK_Station_Region REFERENCES ref.Region(id_region),
-    altitude_m  INT NOT NULL CONSTRAINT DF_Station_Alt DEFAULT 0,
-    latitude    DECIMAL(8,5) NULL,
-    longitude   DECIMAL(8,5) NULL
+CREATE TABLE ref.Calendrier (
+    date_jour              DATE        NOT NULL CONSTRAINT PK_Calendrier PRIMARY KEY,
+    annee                  SMALLINT    NOT NULL,
+    mois                   TINYINT     NOT NULL,
+    jour_annee             SMALLINT    NOT NULL,
+    jour_semaine           TINYINT     NOT NULL,            -- 1 = lundi
+    saison                 VARCHAR(10) NOT NULL CONSTRAINT CK_Cal_Saison CHECK (saison IN ('HIVER','PRINTEMPS','ETE','AUTOMNE')),
+    campagne_sucriere      BIT         NOT NULL,            -- activité saisonnière d'une source industrielle
+    periode_fertilisation  BIT         NOT NULL             -- apports d'engrais : risque de lessivage des nitrates
 );
 
-CREATE TABLE hydro.Pluviometrie (
-    id_mesure      BIGINT IDENTITY(1,1) CONSTRAINT PK_Pluviometrie PRIMARY KEY,
-    id_station     INT NOT NULL CONSTRAINT FK_Pluie_Station REFERENCES hydro.Station_Meteo(id_station),
-    date_mesure    DATE NOT NULL,
-    pluie_mm       DECIMAL(6,2) NOT NULL CONSTRAINT CK_Pluie_Positive CHECK (pluie_mm BETWEEN 0 AND 500),
-    temperature_c  DECIMAL(4,1) NULL CONSTRAINT CK_Pluie_Temp CHECK (temperature_c BETWEEN -30 AND 60),
-    CONSTRAINT UQ_Pluie_Station_Date UNIQUE (id_station, date_mesure)
+CREATE TABLE ref.Classe_Qualite (                  -- grille de qualité des eaux de surface (5 classes)
+    classe   TINYINT      NOT NULL CONSTRAINT PK_Classe PRIMARY KEY CONSTRAINT CK_Classe CHECK (classe BETWEEN 1 AND 5),
+    libelle  NVARCHAR(20) NOT NULL,
+    couleur  CHAR(7)      NOT NULL
 );
 
-CREATE TABLE hydro.Montagne (
-    id_montagne         INT IDENTITY(1,1) CONSTRAINT PK_Montagne PRIMARY KEY,
-    nom                 NVARCHAR(100) NOT NULL CONSTRAINT UQ_Montagne_Nom UNIQUE,
-    id_region           INT NOT NULL CONSTRAINT FK_Montagne_Region REFERENCES ref.Region(id_region),
-    altitude_max_m      INT NOT NULL,
-    surface_bassin_km2  DECIMAL(10,2) NOT NULL CONSTRAINT CK_Montagne_Surface CHECK (surface_bassin_km2 > 0)
+CREATE TABLE ref.Parametre_Qualite (
+    id_parametre           INT IDENTITY(1,1) CONSTRAINT PK_Parametre_Qualite PRIMARY KEY,
+    code                   VARCHAR(12)  NOT NULL CONSTRAINT UQ_ParamQ_Code UNIQUE,
+    nom                    NVARCHAR(80) NOT NULL,
+    unite                  NVARCHAR(20) NOT NULL,
+    famille                VARCHAR(20)  NOT NULL CONSTRAINT CK_ParamQ_Famille CHECK (famille IN
+                           ('PHYSICO_CHIMIQUE','NUTRIMENT','METAL','PESTICIDE','EMERGENT','MICROBIOLOGIQUE','BIOLOGIQUE','TRAITEMENT')),
+    sens_degradation       CHAR(1)      NOT NULL CONSTRAINT DF_ParamQ_Sens DEFAULT '+'
+                           CONSTRAINT CK_ParamQ_Sens CHECK (sens_degradation IN ('+','-')),   -- '-' : plus bas = pire (oxygène)
+    mesure_sonde           BIT          NOT NULL CONSTRAINT DF_ParamQ_Sonde DEFAULT 0,
+    limite_quantification  FLOAT        NULL
 );
 
-CREATE TABLE hydro.Enneigement (
-    id_mesure             BIGINT IDENTITY(1,1) CONSTRAINT PK_Enneigement PRIMARY KEY,
-    id_montagne           INT NOT NULL CONSTRAINT FK_Neige_Montagne REFERENCES hydro.Montagne(id_montagne),
-    date_mesure           DATE NOT NULL,
-    epaisseur_cm          DECIMAL(6,2) NOT NULL CONSTRAINT CK_Neige_Epaisseur CHECK (epaisseur_cm >= 0),
-    surface_enneigee_km2  DECIMAL(10,2) NOT NULL CONSTRAINT CK_Neige_Surface CHECK (surface_enneigee_km2 >= 0),
-    temperature_c         DECIMAL(4,1) NULL,
-    CONSTRAINT UQ_Neige_Montagne_Date UNIQUE (id_montagne, date_mesure)
-);
-
-CREATE TABLE hydro.Barrage (
-    id_barrage          INT IDENTITY(1,1) CONSTRAINT PK_Barrage PRIMARY KEY,
-    nom                 NVARCHAR(100) NOT NULL CONSTRAINT UQ_Barrage_Nom UNIQUE,
-    id_region           INT NOT NULL CONSTRAINT FK_Barrage_Region REFERENCES ref.Region(id_region),
-    id_montagne         INT NULL CONSTRAINT FK_Barrage_Montagne REFERENCES hydro.Montagne(id_montagne),
-    oued                NVARCHAR(60)  NULL,
-    annee_mise_service  SMALLINT      NULL,
-    capacite_mm3        DECIMAL(10,2) NOT NULL CONSTRAINT CK_Barrage_Capacite CHECK (capacite_mm3 > 0),
-    volume_actuel_mm3   DECIMAL(12,4) NOT NULL,
-    surface_bassin_km2  DECIMAL(10,2) NOT NULL,
-    coef_ruissellement  DECIMAL(4,3) NOT NULL CONSTRAINT DF_Barrage_Coef DEFAULT 0.030,
-    seuil_alerte_pct    DECIMAL(5,2) NOT NULL CONSTRAINT DF_Barrage_SeuilA DEFAULT 40,
-    seuil_critique_pct  DECIMAL(5,2) NOT NULL CONSTRAINT DF_Barrage_SeuilC DEFAULT 20,
-    capacite_initiale_mm3  DECIMAL(10,2) NULL,                 -- à la mise en service (envasement)
-    taux_envasement_pct_an DECIMAL(4,2)  NULL CONSTRAINT CK_Barrage_Envasement CHECK (taux_envasement_pct_an BETWEEN 0 AND 5),
-    taux_pct AS CAST(volume_actuel_mm3 * 100.0 / capacite_mm3 AS DECIMAL(5,2)),      -- colonne calculée
-    CONSTRAINT CK_Barrage_Volume CHECK (volume_actuel_mm3 BETWEEN 0 AND capacite_mm3),
-    CONSTRAINT CK_Barrage_Seuils CHECK (seuil_critique_pct < seuil_alerte_pct)
-);
-
-CREATE TABLE hydro.Mesure_Barrage (
-    id_mesure        BIGINT IDENTITY(1,1) CONSTRAINT PK_Mesure_Barrage PRIMARY KEY,
-    id_barrage       INT NOT NULL CONSTRAINT FK_Mesure_Barrage REFERENCES hydro.Barrage(id_barrage),
-    date_mesure      DATE NOT NULL,
-    volume_mm3       DECIMAL(12,4) NOT NULL,
-    apport_mm3       DECIMAL(12,4) NOT NULL CONSTRAINT DF_MB_Apport DEFAULT 0,   -- entrée : pluie + fonte + débit de base
-    lacher_mm3       DECIMAL(12,4) NOT NULL CONSTRAINT DF_MB_Lacher DEFAULT 0,   -- sortie vers les zones
-    evaporation_mm3  DECIMAL(12,4) NOT NULL CONSTRAINT DF_MB_Evap   DEFAULT 0,
-    deversement_mm3  DECIMAL(12,4) NOT NULL CONSTRAINT DF_MB_Dev    DEFAULT 0,   -- trop-plein (crue)
-    CONSTRAINT UQ_Mesure_Barrage_Date UNIQUE (id_barrage, date_mesure)
-);
-
--- Eaux souterraines : la "réserve de secours", surexploitée en période de sécheresse
-CREATE TABLE hydro.Nappe (
-    id_nappe               INT IDENTITY(1,1) CONSTRAINT PK_Nappe PRIMARY KEY,
-    nom                    NVARCHAR(100) NOT NULL CONSTRAINT UQ_Nappe_Nom UNIQUE,
-    id_region              INT NOT NULL CONSTRAINT FK_Nappe_Region REFERENCES ref.Region(id_region),
-    superficie_km2         DECIMAL(10,2) NOT NULL CONSTRAINT CK_Nappe_Surface CHECK (superficie_km2 > 0),
-    porosite_efficace      DECIMAL(4,3)  NOT NULL CONSTRAINT CK_Nappe_Porosite CHECK (porosite_efficace BETWEEN 0.001 AND 0.5),
-    coef_infiltration      DECIMAL(4,3)  NOT NULL,
-    profondeur_actuelle_m  DECIMAL(9,4)  NOT NULL,          -- profondeur du niveau d'eau (plus grand = pire)
-    profondeur_critique_m  DECIMAL(7,2)  NOT NULL
-);
-
-CREATE TABLE hydro.Mesure_Nappe (
-    id_mesure       BIGINT IDENTITY(1,1) CONSTRAINT PK_Mesure_Nappe PRIMARY KEY,
-    id_nappe        INT NOT NULL CONSTRAINT FK_MN_Nappe REFERENCES hydro.Nappe(id_nappe),
-    date_mesure     DATE NOT NULL,
-    profondeur_m    DECIMAL(9,4) NOT NULL,
-    prelevement_m3  DECIMAL(14,2) NOT NULL CONSTRAINT CK_MN_Prel CHECK (prelevement_m3 >= 0),
-    recharge_m3     DECIMAL(14,2) NOT NULL CONSTRAINT CK_MN_Rech CHECK (recharge_m3 >= 0),
-    CONSTRAINT UQ_Mesure_Nappe_Date UNIQUE (id_nappe, date_mesure)
-);
-
-/* =====================================================================================
-   3. DISTRIBUTION (distrib) : zones, réseau, ouvrages, abonnés, facturation
-   ===================================================================================== */
--- Table TEMPORELLE : chaque changement de quota (rationnement) est historisé automatiquement
-CREATE TABLE distrib.Zone_Consommation (
-    id_zone             INT IDENTITY(1,1) CONSTRAINT PK_Zone PRIMARY KEY,
-    nom                 NVARCHAR(100) NOT NULL CONSTRAINT UQ_Zone_Nom UNIQUE,
-    id_region           INT NOT NULL CONSTRAINT FK_Zone_Region REFERENCES ref.Region(id_region),
-    type_zone           VARCHAR(20) NOT NULL CONSTRAINT CK_Zone_Type CHECK (type_zone IN ('Urbaine','Agricole','Industrielle')),
-    population          INT NULL,
-    besoin_ref_m3_jour  DECIMAL(12,2) NOT NULL CONSTRAINT CK_Zone_Besoin CHECK (besoin_ref_m3_jour > 0),
-    coef_restriction    DECIMAL(3,2) NOT NULL CONSTRAINT DF_Zone_Coef DEFAULT 1.00,
-    surface_irriguee_ha    INT          NULL,                  -- zones agricoles : besoins des cultures (FAO-56)
-    culture_principale     VARCHAR(20)  NULL,
-    efficience_irrigation  DECIMAL(3,2) NULL CONSTRAINT CK_Zone_Efficience CHECK (efficience_irrigation BETWEEN 0.3 AND 1),
-    valide_depuis       DATETIME2(0) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
-    valide_jusqua       DATETIME2(0) GENERATED ALWAYS AS ROW END   HIDDEN NOT NULL,
+/* Normes : table TEMPORELLE — chaque modification de seuil est historisée (ex. ajout de la limite PFAS). */
+CREATE TABLE ref.Norme (
+    id_norme      INT IDENTITY(1,1) CONSTRAINT PK_Norme PRIMARY KEY,
+    id_parametre  INT          NOT NULL CONSTRAINT FK_Norme_Param REFERENCES ref.Parametre_Qualite(id_parametre),
+    usage         VARCHAR(12)  NOT NULL CONSTRAINT CK_Norme_Usage CHECK (usage IN ('EAU_POTABLE','EAU_BRUTE')),
+    valeur_min    FLOAT        NULL,
+    valeur_max    FLOAT        NULL,
+    reference     NVARCHAR(150) NOT NULL,
+    valide_depuis DATETIME2(7) GENERATED ALWAYS AS ROW START NOT NULL,
+    valide_jusqua DATETIME2(7) GENERATED ALWAYS AS ROW END   NOT NULL,
     PERIOD FOR SYSTEM_TIME (valide_depuis, valide_jusqua),
-    CONSTRAINT CK_Zone_Coef CHECK (coef_restriction BETWEEN 0 AND 1)
-) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = distrib.Zone_Consommation_Historique));
-
-CREATE TABLE distrib.Barrage_Zone (
-    id_barrage  INT NOT NULL CONSTRAINT FK_BZ_Barrage REFERENCES hydro.Barrage(id_barrage),
-    id_zone     INT NOT NULL CONSTRAINT FK_BZ_Zone REFERENCES distrib.Zone_Consommation(id_zone),
-    part_pct    DECIMAL(5,2) NOT NULL CONSTRAINT CK_BZ_Part CHECK (part_pct > 0 AND part_pct <= 100),
-    CONSTRAINT PK_Barrage_Zone PRIMARY KEY (id_barrage, id_zone)
-);
-
-CREATE TABLE distrib.Nappe_Zone (            -- pompage complémentaire dans la nappe
-    id_nappe  INT NOT NULL CONSTRAINT FK_NZ_Nappe REFERENCES hydro.Nappe(id_nappe),
-    id_zone   INT NOT NULL CONSTRAINT FK_NZ_Zone REFERENCES distrib.Zone_Consommation(id_zone),
-    part_pct  DECIMAL(5,2) NOT NULL CONSTRAINT CK_NZ_Part CHECK (part_pct > 0 AND part_pct <= 100),
-    CONSTRAINT PK_Nappe_Zone PRIMARY KEY (id_nappe, id_zone)
-);
-
-CREATE TABLE distrib.Consommation_Quotidienne (
-    id_conso    BIGINT IDENTITY(1,1) CONSTRAINT PK_Conso PRIMARY KEY,
-    id_zone     INT NOT NULL CONSTRAINT FK_Conso_Zone REFERENCES distrib.Zone_Consommation(id_zone),
-    date_conso  DATE NOT NULL,
-    volume_m3   DECIMAL(14,2) NOT NULL CONSTRAINT CK_Conso_Volume CHECK (volume_m3 >= 0),
-    CONSTRAINT UQ_Conso_Zone_Date UNIQUE (id_zone, date_conso)
-);
-
--- Secteurs de distribution (DMA) : unité de base de la recherche de fuites
-CREATE TABLE distrib.Secteur_Reseau (
-    id_secteur          INT IDENTITY(1,1) CONSTRAINT PK_Secteur PRIMARY KEY,
-    code                VARCHAR(12)   NOT NULL CONSTRAINT UQ_Secteur_Code UNIQUE,
-    nom                 NVARCHAR(100) NOT NULL,
-    id_zone             INT NOT NULL CONSTRAINT FK_Secteur_Zone REFERENCES distrib.Zone_Consommation(id_zone),
-    part_zone_pct       DECIMAL(5,2)  NOT NULL CONSTRAINT CK_Secteur_Part CHECK (part_zone_pct > 0 AND part_zone_pct <= 100),
-    longueur_reseau_km  DECIMAL(8,1)  NOT NULL,
-    taux_pertes_base    DECIMAL(4,3)  NOT NULL CONSTRAINT CK_Secteur_Pertes CHECK (taux_pertes_base BETWEEN 0 AND 0.6),
-    mnf_ref_m3h         DECIMAL(8,2)  NOT NULL,          -- débit minimum nocturne de référence (sans fuite)
-    pression_ref_bar    DECIMAL(4,2)  NOT NULL CONSTRAINT DF_Secteur_Pression DEFAULT 3.0,
-    nb_branchements     INT           NULL CONSTRAINT CK_Secteur_Branch CHECK (nb_branchements > 0)   -- Nc de la formule IWA (UARL)
-);
-
-CREATE TABLE distrib.Mesure_Secteur (
-    id_mesure                BIGINT IDENTITY(1,1) CONSTRAINT PK_Mesure_Secteur PRIMARY KEY,
-    id_secteur               INT NOT NULL CONSTRAINT FK_MS_Secteur REFERENCES distrib.Secteur_Reseau(id_secteur),
-    date_mesure              DATE NOT NULL,
-    volume_injecte_m3        DECIMAL(14,2) NOT NULL CONSTRAINT CK_MS_Inj CHECK (volume_injecte_m3 >= 0),
-    volume_facture_m3        DECIMAL(14,2) NOT NULL CONSTRAINT CK_MS_Fact CHECK (volume_facture_m3 >= 0),
-    debit_nocturne_min_m3h   DECIMAL(8,2)  NOT NULL,
-    pression_moy_bar         DECIMAL(4,2)  NOT NULL,
-    volume_non_facture_m3 AS (volume_injecte_m3 - volume_facture_m3),
-    CONSTRAINT UQ_Mesure_Secteur_Date UNIQUE (id_secteur, date_mesure)
-);
-
--- Fuites confirmées sur le terrain (vérité terrain pour évaluer le détecteur d'anomalies)
-CREATE TABLE distrib.Evenement_Fuite (
-    id_fuite      INT IDENTITY(1,1) CONSTRAINT PK_Fuite PRIMARY KEY,
-    id_secteur    INT NOT NULL CONSTRAINT FK_Fuite_Secteur REFERENCES distrib.Secteur_Reseau(id_secteur),
-    date_debut    DATE NOT NULL,
-    date_fin      DATE NOT NULL,
-    debit_m3h     DECIMAL(8,2) NOT NULL CONSTRAINT CK_Fuite_Debit CHECK (debit_m3h > 0),
-    origine       VARCHAR(12) NOT NULL CONSTRAINT DF_Fuite_Origine DEFAULT 'TERRAIN'
-                  CONSTRAINT CK_Fuite_Origine CHECK (origine IN ('TERRAIN','SIMULATION')),
-    CONSTRAINT CK_Fuite_Dates CHECK (date_fin >= date_debut)
-);
-
--- Graphe hydraulique : qui alimente qui (requêtes récursives "impact d'une panne")
-CREATE TABLE distrib.Ouvrage (
-    id_ouvrage           INT IDENTITY(1,1) CONSTRAINT PK_Ouvrage PRIMARY KEY,
-    code                 VARCHAR(20)   NOT NULL CONSTRAINT UQ_Ouvrage_Code UNIQUE,
-    nom                  NVARCHAR(120) NOT NULL,
-    type_ouvrage         VARCHAR(20)   NOT NULL CONSTRAINT CK_Ouvrage_Type CHECK (type_ouvrage IN
-                         ('BARRAGE','NAPPE','DESSALEMENT','STATION_TRAITEMENT','RESERVOIR','SECTEUR','PERIMETRE_IRRIGUE','ZONE_INDUSTRIELLE')),
-    id_region            INT NOT NULL CONSTRAINT FK_Ouvrage_Region REFERENCES ref.Region(id_region),
-    population_desservie INT NULL,
-    en_service           BIT NOT NULL CONSTRAINT DF_Ouvrage_Service DEFAULT 1
-);
-
-CREATE TABLE distrib.Liaison_Hydraulique (
-    id_amont          INT NOT NULL CONSTRAINT FK_Liaison_Amont REFERENCES distrib.Ouvrage(id_ouvrage),
-    id_aval           INT NOT NULL CONSTRAINT FK_Liaison_Aval  REFERENCES distrib.Ouvrage(id_ouvrage),
-    capacite_m3_jour  DECIMAL(12,2) NULL,
-    CONSTRAINT PK_Liaison PRIMARY KEY (id_amont, id_aval),
-    CONSTRAINT CK_Liaison_Boucle CHECK (id_amont <> id_aval)
-);
-
--- Tarification progressive par tranches (TEMPORELLE : historique des prix pour l'audit)
-CREATE TABLE distrib.Tranche_Tarifaire (
-    id_tranche     INT IDENTITY(1,1) CONSTRAINT PK_Tranche PRIMARY KEY,
-    type_abonne    VARCHAR(15)  NOT NULL CONSTRAINT CK_Tranche_Type CHECK (type_abonne IN ('Domestique','Commercial','Administration')),
-    borne_inf_m3   DECIMAL(8,2) NOT NULL,
-    borne_sup_m3   DECIMAL(8,2) NULL,              -- NULL = sans limite
-    prix_m3_dh     DECIMAL(6,2) NOT NULL CONSTRAINT CK_Tranche_Prix CHECK (prix_m3_dh >= 0),
-    libelle        NVARCHAR(50) NOT NULL,
-    valide_depuis  DATETIME2(0) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
-    valide_jusqua  DATETIME2(0) GENERATED ALWAYS AS ROW END   HIDDEN NOT NULL,
-    PERIOD FOR SYSTEM_TIME (valide_depuis, valide_jusqua),
-    CONSTRAINT CK_Tranche_Bornes CHECK (borne_sup_m3 IS NULL OR borne_sup_m3 > borne_inf_m3),
-    CONSTRAINT UQ_Tranche UNIQUE (type_abonne, borne_inf_m3)
-) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = distrib.Tranche_Tarifaire_Historique));
-
--- Données personnelles : DYNAMIC DATA MASKING (masquées pour les utilisateurs sans UNMASK)
-CREATE TABLE distrib.Abonne (
-    id_abonne        INT IDENTITY(1,1) CONSTRAINT PK_Abonne PRIMARY KEY,
-    numero_contrat   CHAR(10)      NOT NULL CONSTRAINT UQ_Abonne_Contrat UNIQUE,
-    nom_complet      NVARCHAR(100) MASKED WITH (FUNCTION = 'partial(1,"*****",0)') NOT NULL,
-    cin              VARCHAR(10)   MASKED WITH (FUNCTION = 'default()') NOT NULL,
-    telephone        VARCHAR(15)   MASKED WITH (FUNCTION = 'partial(2,"XXXXXX",2)') NULL,
-    email            VARCHAR(120)  MASKED WITH (FUNCTION = 'email()') NULL,
-    id_secteur       INT NOT NULL CONSTRAINT FK_Abonne_Secteur REFERENCES distrib.Secteur_Reseau(id_secteur),
-    type_abonne      VARCHAR(15)   NOT NULL CONSTRAINT CK_Abonne_Type CHECK (type_abonne IN ('Domestique','Commercial','Administration')),
-    taille_foyer     TINYINT       NULL,
-    date_abonnement  DATE          NOT NULL,
-    actif            BIT           NOT NULL CONSTRAINT DF_Abonne_Actif DEFAULT 1
-);
-
-CREATE TABLE distrib.Facture (
-    id_facture     BIGINT IDENTITY(1,1) CONSTRAINT PK_Facture PRIMARY KEY,
-    id_abonne      INT NOT NULL CONSTRAINT FK_Facture_Abonne REFERENCES distrib.Abonne(id_abonne),
-    periode        DATE NOT NULL CONSTRAINT CK_Facture_Periode CHECK (DAY(periode) = 1),   -- 1er jour du mois
-    conso_m3       DECIMAL(8,2)  NOT NULL CONSTRAINT CK_Facture_Conso CHECK (conso_m3 >= 0),
-    montant_dh     DECIMAL(10,2) NOT NULL,
-    date_emission  DATE NOT NULL,
-    statut         VARCHAR(10) NOT NULL CONSTRAINT DF_Facture_Statut DEFAULT 'Emise'
-                   CONSTRAINT CK_Facture_Statut CHECK (statut IN ('Emise','Payee','Impayee')),
-    CONSTRAINT UQ_Facture_Abonne_Periode UNIQUE (id_abonne, periode)
-);
-
-/* =====================================================================================
-   4. EAU DE MER (mer)
-   ===================================================================================== */
-CREATE TABLE mer.Station_Dessalement (
-    id_station_dess   INT IDENTITY(1,1) CONSTRAINT PK_Station_Dess PRIMARY KEY,
-    nom               NVARCHAR(100) NOT NULL CONSTRAINT UQ_StationDess_Nom UNIQUE,
-    id_region         INT NOT NULL CONSTRAINT FK_StationDess_Region REFERENCES ref.Region(id_region),
-    technologie       VARCHAR(30) NOT NULL CONSTRAINT DF_StationDess_Techno DEFAULT 'Osmose inverse',
-    capacite_m3_jour  DECIMAL(12,2) NOT NULL CONSTRAINT CK_StationDess_Cap CHECK (capacite_m3_jour > 0),
-    cout_m3_dh        DECIMAL(6,2) NOT NULL,
-    energie_kwh_m3    DECIMAL(5,2) NOT NULL,
-    part_renouvelable_pct DECIMAL(5,2) NOT NULL CONSTRAINT DF_StationDess_ENR DEFAULT 0
-);
-
-CREATE TABLE mer.Production_Dessalement (
-    id_prod          BIGINT IDENTITY(1,1) CONSTRAINT PK_Prod_Dess PRIMARY KEY,
-    id_station_dess  INT NOT NULL CONSTRAINT FK_Prod_Station REFERENCES mer.Station_Dessalement(id_station_dess),
-    date_prod        DATE NOT NULL,
-    volume_m3        DECIMAL(12,2) NOT NULL CONSTRAINT CK_Prod_Volume CHECK (volume_m3 >= 0),
-    statut           VARCHAR(12) NOT NULL CONSTRAINT DF_Prod_Statut DEFAULT 'Realisee'
-                     CONSTRAINT CK_Prod_Statut CHECK (statut IN ('Realisee','Planifiee')),
-    CONSTRAINT UQ_Prod_Station_Date UNIQUE (id_station_dess, date_prod, statut)
-);
-
-/* =====================================================================================
-   5. QUALITÉ DE L'EAU (qualite)
-   ===================================================================================== */
-CREATE TABLE qualite.Point_Controle (
-    id_point    INT IDENTITY(1,1) CONSTRAINT PK_Point PRIMARY KEY,
-    code        VARCHAR(12)   NOT NULL CONSTRAINT UQ_Point_Code UNIQUE,
-    nom         NVARCHAR(120) NOT NULL,
-    type_point  VARCHAR(20)   NOT NULL CONSTRAINT CK_Point_Type CHECK (type_point IN ('SORTIE_TRAITEMENT','RESERVOIR','RESEAU','DESSALEMENT')),
-    id_region   INT NOT NULL CONSTRAINT FK_Point_Region REFERENCES ref.Region(id_region),
-    id_secteur  INT NULL CONSTRAINT FK_Point_Secteur REFERENCES distrib.Secteur_Reseau(id_secteur)
-);
-
--- Normes de potabilité (valeurs indicatives inspirées de la NM 03.7.001 et des lignes directrices OMS)
-CREATE TABLE qualite.Norme (
-    parametre    VARCHAR(30)   NOT NULL CONSTRAINT PK_Norme PRIMARY KEY,
-    libelle      NVARCHAR(60)  NOT NULL,
-    unite        NVARCHAR(20)  NOT NULL,
-    valeur_min   DECIMAL(10,3) NULL,
-    valeur_max   DECIMAL(10,3) NULL,
-    gravite      VARCHAR(10)   NOT NULL CONSTRAINT CK_Norme_Gravite CHECK (gravite IN ('Attention','Critique')),
+    CONSTRAINT UQ_Norme UNIQUE (id_parametre, usage),
     CONSTRAINT CK_Norme_Bornes CHECK (valeur_min IS NOT NULL OR valeur_max IS NOT NULL)
-);
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = ref.Norme_Historique));
 
-CREATE TABLE qualite.Analyse (
-    id_analyse          BIGINT IDENTITY(1,1) CONSTRAINT PK_Analyse PRIMARY KEY,
-    id_point            INT NOT NULL CONSTRAINT FK_Analyse_Point REFERENCES qualite.Point_Controle(id_point),
-    date_prelevement    DATE NOT NULL,
-    ph                  DECIMAL(4,2)  NOT NULL CONSTRAINT CK_Analyse_pH CHECK (ph BETWEEN 0 AND 14),
-    turbidite_ntu       DECIMAL(7,2)  NOT NULL CONSTRAINT CK_Analyse_Turb CHECK (turbidite_ntu >= 0),
-    chlore_mgl          DECIMAL(5,2)  NOT NULL CONSTRAINT CK_Analyse_Chlore CHECK (chlore_mgl >= 0),
-    nitrates_mgl        DECIMAL(6,2)  NOT NULL CONSTRAINT CK_Analyse_NO3 CHECK (nitrates_mgl >= 0),
-    conductivite_uscm   DECIMAL(7,1)  NOT NULL,
-    temperature_c       DECIMAL(4,1)  NOT NULL,
-    coliformes_ufc      INT           NULL,             -- résultat de laboratoire (connu 48 h plus tard)
-    statut              VARCHAR(16)   NOT NULL CONSTRAINT DF_Analyse_Statut DEFAULT 'EN_ATTENTE_LABO'
-                        CONSTRAINT CK_Analyse_Statut CHECK (statut IN ('CONFORME','NON_CONFORME','EN_ATTENTE_LABO')),
-    non_conformites     NVARCHAR(200) NULL,
-    CONSTRAINT UQ_Analyse_Point_Date UNIQUE (id_point, date_prelevement)
+CREATE TABLE ref.Grille_Qualite (                  -- borne haute de chaque classe (sens '+') ou borne basse (sens '-')
+    id_parametre  INT     NOT NULL CONSTRAINT FK_Grille_Param REFERENCES ref.Parametre_Qualite(id_parametre),
+    classe        TINYINT NOT NULL CONSTRAINT FK_Grille_Classe REFERENCES ref.Classe_Qualite(classe),
+    borne         FLOAT   NOT NULL,
+    CONSTRAINT PK_Grille PRIMARY KEY (id_parametre, classe),
+    CONSTRAINT CK_Grille_Classe CHECK (classe BETWEEN 1 AND 4)   -- au-delà de la borne de classe 4 : classe 5
 );
+GO
 
 /* =====================================================================================
-   6. ASSAINISSEMENT (assain) : épuration et réutilisation des eaux usées
+   2. TRAITEMENT ET RÉSEAU (créés avant le terrain : les points de surveillance y font référence)
    ===================================================================================== */
-CREATE TABLE assain.Station_Epuration (
-    id_step             INT IDENTITY(1,1) CONSTRAINT PK_STEP PRIMARY KEY,
-    nom                 NVARCHAR(100) NOT NULL CONSTRAINT UQ_STEP_Nom UNIQUE,
-    id_zone             INT NOT NULL CONSTRAINT FK_STEP_Zone REFERENCES distrib.Zone_Consommation(id_zone),
-    capacite_m3_jour    DECIMAL(12,2) NOT NULL CONSTRAINT CK_STEP_Cap CHECK (capacite_m3_jour > 0),
-    niveau_traitement   VARCHAR(12) NOT NULL CONSTRAINT CK_STEP_Niveau CHECK (niveau_traitement IN ('Primaire','Secondaire','Tertiaire')),
-    usage_reutilisation NVARCHAR(100) NULL
+CREATE TABLE traitement.Station (
+    id_station        INT IDENTITY(1,1) CONSTRAINT PK_Station PRIMARY KEY,
+    code              VARCHAR(12)   NOT NULL CONSTRAINT UQ_Station_Code UNIQUE,
+    nom               NVARCHAR(100) NOT NULL,
+    type_ressource    VARCHAR(12)   NOT NULL CONSTRAINT CK_Station_Ressource CHECK (type_ressource IN ('SURFACE','SOUTERRAINE')),
+    capacite_m3j      INT           NOT NULL CONSTRAINT CK_Station_Capacite CHECK (capacite_m3j > 0),
+    filiere           NVARCHAR(300) NOT NULL,
+    mise_en_service   SMALLINT      NOT NULL
 );
 
-CREATE TABLE assain.Traitement_STEP (
-    id_traitement        BIGINT IDENTITY(1,1) CONSTRAINT PK_Traitement PRIMARY KEY,
-    id_step              INT NOT NULL CONSTRAINT FK_Traitement_STEP REFERENCES assain.Station_Epuration(id_step),
-    date_traitement      DATE NOT NULL,
-    volume_entrant_m3    DECIMAL(12,2) NOT NULL,
-    volume_traite_m3     DECIMAL(12,2) NOT NULL,
-    volume_reutilise_m3  DECIMAL(12,2) NOT NULL,
-    dbo5_sortie_mgl      DECIMAL(6,2)  NOT NULL,
-    CONSTRAINT CK_Traitement_Volumes CHECK (volume_traite_m3 <= volume_entrant_m3 AND volume_reutilise_m3 <= volume_traite_m3),
-    CONSTRAINT UQ_Traitement UNIQUE (id_step, date_traitement)
+CREATE TABLE traitement.Etape_Filiere (
+    id_etape    INT IDENTITY(1,1) CONSTRAINT PK_Etape PRIMARY KEY,
+    id_station  INT           NOT NULL CONSTRAINT FK_Etape_Station REFERENCES traitement.Station(id_station),
+    ordre       TINYINT       NOT NULL,
+    nom         NVARCHAR(60)  NOT NULL,
+    role        NVARCHAR(250) NOT NULL,
+    CONSTRAINT UQ_Etape UNIQUE (id_station, ordre)
 );
 
-/* =====================================================================================
-   7. PILOTAGE (pilotage) : allocations, alertes, interventions, KPI, scénarios
-   ===================================================================================== */
-CREATE TABLE pilotage.Allocation_Eau (
-    id_allocation    BIGINT IDENTITY(1,1) CONSTRAINT PK_Allocation PRIMARY KEY,
-    id_barrage       INT NOT NULL CONSTRAINT FK_Alloc_Barrage REFERENCES hydro.Barrage(id_barrage),
-    id_zone          INT NOT NULL CONSTRAINT FK_Alloc_Zone REFERENCES distrib.Zone_Consommation(id_zone),
-    date_allocation  DATE NOT NULL,
-    volume_m3        DECIMAL(14,2) NOT NULL CONSTRAINT CK_Alloc_Volume CHECK (volume_m3 > 0),
-    date_saisie      DATETIME2(0) NOT NULL CONSTRAINT DF_Alloc_Saisie DEFAULT SYSDATETIME(),
-    saisi_par        NVARCHAR(128) NOT NULL CONSTRAINT DF_Alloc_User DEFAULT ORIGINAL_LOGIN()
+CREATE TABLE traitement.Reactif (
+    id_reactif  INT IDENTITY(1,1) CONSTRAINT PK_Reactif PRIMARY KEY,
+    code        VARCHAR(12)   NOT NULL CONSTRAINT UQ_Reactif UNIQUE,
+    nom         NVARCHAR(80)  NOT NULL,
+    usage       NVARCHAR(150) NOT NULL,
+    cout_dh_kg  DECIMAL(8,2)  NOT NULL CONSTRAINT CK_Reactif_Cout CHECK (cout_dh_kg > 0)
 );
 
-CREATE TABLE pilotage.Alerte (
-    id_alerte       BIGINT IDENTITY(1,1) CONSTRAINT PK_Alerte PRIMARY KEY,
-    date_alerte     DATETIME2(0) NOT NULL CONSTRAINT DF_Alerte_Date DEFAULT SYSDATETIME(),
-    date_concernee  DATE NOT NULL,
-    categorie       VARCHAR(30) NOT NULL CONSTRAINT CK_Alerte_Categorie CHECK (categorie IN
-                    ('SECHERESSE','NIVEAU_BAS','NIVEAU_CRITIQUE','AUTONOMIE_FAIBLE','CRUE','DEVERSEMENT',
-                     'SURCONSOMMATION','RATIONNEMENT','NAPPE_SUREXPLOITEE','QUALITE','FUITE_SUSPECTEE',
-                     'RENDEMENT_FAIBLE','STEP_SATURATION','DONNEES_MANQUANTES','COURBE_GESTION','COMPTEUR_SUSPECT','DERIVE_MODELE')),
-    niveau          VARCHAR(10) NOT NULL CONSTRAINT CK_Alerte_Niveau CHECK (niveau IN ('Info','Attention','Critique')),
-    id_region       INT NULL CONSTRAINT FK_Alerte_Region  REFERENCES ref.Region(id_region),
-    id_barrage      INT NULL CONSTRAINT FK_Alerte_Barrage REFERENCES hydro.Barrage(id_barrage),
-    id_zone         INT NULL CONSTRAINT FK_Alerte_Zone    REFERENCES distrib.Zone_Consommation(id_zone),
-    id_secteur      INT NULL CONSTRAINT FK_Alerte_Secteur REFERENCES distrib.Secteur_Reseau(id_secteur),
-    id_nappe        INT NULL CONSTRAINT FK_Alerte_Nappe   REFERENCES hydro.Nappe(id_nappe),
-    id_point        INT NULL CONSTRAINT FK_Alerte_Point   REFERENCES qualite.Point_Controle(id_point),
-    message         NVARCHAR(400) NOT NULL,
-    traitee         BIT NOT NULL CONSTRAINT DF_Alerte_Traitee DEFAULT 0
-);
-
--- Tickets d'intervention terrain (fuite, qualité, maintenance) : cycle Ouverte -> En_cours -> Cloturee
-CREATE TABLE pilotage.Intervention (
-    id_intervention       BIGINT IDENTITY(1,1) CONSTRAINT PK_Intervention PRIMARY KEY,
-    type_intervention     VARCHAR(12) NOT NULL CONSTRAINT CK_Interv_Type CHECK (type_intervention IN ('FUITE','QUALITE','MAINTENANCE','COMPTEUR')),
-    priorite              TINYINT NOT NULL CONSTRAINT CK_Interv_Priorite CHECK (priorite BETWEEN 1 AND 3),   -- 1 = urgent
-    statut                VARCHAR(10) NOT NULL CONSTRAINT DF_Interv_Statut DEFAULT 'Ouverte'
-                          CONSTRAINT CK_Interv_Statut CHECK (statut IN ('Ouverte','En_cours','Cloturee')),
-    id_region             INT NOT NULL CONSTRAINT FK_Interv_Region  REFERENCES ref.Region(id_region),
-    id_secteur            INT NULL CONSTRAINT FK_Interv_Secteur REFERENCES distrib.Secteur_Reseau(id_secteur),
-    id_point              INT NULL CONSTRAINT FK_Interv_Point   REFERENCES qualite.Point_Controle(id_point),
-    id_alerte             BIGINT NULL CONSTRAINT FK_Interv_Alerte REFERENCES pilotage.Alerte(id_alerte),
-    id_abonne             INT NULL CONSTRAINT FK_Interv_Abonne REFERENCES distrib.Abonne(id_abonne),
-    description           NVARCHAR(400) NOT NULL,
-    volume_perdu_estime_m3 DECIMAL(12,2) NULL,
-    date_ouverture        DATETIME2(0) NOT NULL CONSTRAINT DF_Interv_Ouverture DEFAULT SYSDATETIME(),
-    date_cloture          DATETIME2(0) NULL,
-    rapport_cloture       NVARCHAR(400) NULL,
-    CONSTRAINT CK_Interv_Cloture CHECK ((statut = 'Cloturee' AND date_cloture IS NOT NULL)
-                                     OR (statut <> 'Cloturee' AND date_cloture IS NULL))
-);
-
-CREATE TABLE pilotage.KPI_Journalier (
-    id_kpi      BIGINT IDENTITY(1,1) CONSTRAINT PK_KPI PRIMARY KEY,
-    date_kpi    DATE NOT NULL,
-    code_kpi    VARCHAR(40) NOT NULL,
-    perimetre   VARCHAR(10) NOT NULL,                     -- 'NATIONAL' ou code région
-    valeur      DECIMAL(18,4) NULL,
-    unite       NVARCHAR(20) NULL,
-    CONSTRAINT UQ_KPI UNIQUE (date_kpi, code_kpi, perimetre)
-);
-
-CREATE TABLE pilotage.Scenario (
-    id_scenario     INT IDENTITY(1,1) CONSTRAINT PK_Scenario PRIMARY KEY,
+CREATE TABLE reseau.Reservoir (
+    id_reservoir    INT IDENTITY(1,1) CONSTRAINT PK_Reservoir PRIMARY KEY,
+    code            VARCHAR(12)   NOT NULL CONSTRAINT UQ_Reservoir UNIQUE,
     nom             NVARCHAR(100) NOT NULL,
-    parametres      NVARCHAR(1000) NOT NULL CONSTRAINT CK_Scenario_JSON CHECK (ISJSON(parametres) = 1),
-    date_execution  DATETIME2(0) NOT NULL CONSTRAINT DF_Scenario_Date DEFAULT SYSDATETIME(),
-    duree_ms        INT NULL,
-    execute_par     NVARCHAR(128) NOT NULL CONSTRAINT DF_Scenario_User DEFAULT ORIGINAL_LOGIN()
+    capacite_m3     INT           NOT NULL,
+    temps_sejour_h  DECIMAL(5,1)  NOT NULL
 );
 
--- Risque de sécheresse par Monte-Carlo : N tirages aléatoires de la météo future
-CREATE TABLE pilotage.Scenario_MonteCarlo (
-    id_scenario             INT NOT NULL CONSTRAINT FK_SMC_Scenario REFERENCES pilotage.Scenario(id_scenario) ON DELETE CASCADE,
-    id_barrage              INT NOT NULL CONSTRAINT FK_SMC_Barrage REFERENCES hydro.Barrage(id_barrage),
-    nb_tirages              INT NOT NULL,
-    prob_sous_critique_pct  DECIMAL(5,1) NOT NULL,
-    taux_final_p10          DECIMAL(5,2) NOT NULL,
-    taux_final_p50          DECIMAL(5,2) NOT NULL,
-    taux_final_p90          DECIMAL(5,2) NOT NULL,
-    jours_critiques_moyens  DECIMAL(7,1) NOT NULL,
-    CONSTRAINT PK_Scenario_MonteCarlo PRIMARY KEY (id_scenario, id_barrage)
+CREATE TABLE reseau.Alimentation (                 -- quelle station alimente quel réservoir, et dans quelle proportion
+    id_station    INT          NOT NULL CONSTRAINT FK_Alim_Station REFERENCES traitement.Station(id_station),
+    id_reservoir  INT          NOT NULL CONSTRAINT FK_Alim_Reservoir REFERENCES reseau.Reservoir(id_reservoir),
+    part_pct      DECIMAL(5,1) NOT NULL CONSTRAINT CK_Alim_Part CHECK (part_pct > 0 AND part_pct <= 100),
+    CONSTRAINT PK_Alimentation PRIMARY KEY (id_station, id_reservoir)
 );
 
--- Équipes terrain et tournées du jour
-CREATE TABLE pilotage.Equipe (
-    id_equipe    INT IDENTITY(1,1) CONSTRAINT PK_Equipe PRIMARY KEY,
-    nom          NVARCHAR(60) NOT NULL CONSTRAINT UQ_Equipe_Nom UNIQUE,
-    id_region    INT NOT NULL CONSTRAINT FK_Equipe_Region REFERENCES ref.Region(id_region),
-    heures_jour  DECIMAL(4,1) NOT NULL CONSTRAINT CK_Equipe_Heures CHECK (heures_jour BETWEEN 1 AND 24)
+CREATE TABLE reseau.Secteur (
+    id_secteur    INT IDENTITY(1,1) CONSTRAINT PK_Secteur PRIMARY KEY,
+    code          VARCHAR(12)   NOT NULL CONSTRAINT UQ_Secteur UNIQUE,
+    nom           NVARCHAR(100) NOT NULL,
+    population    INT           NOT NULL,
+    id_reservoir  INT           NOT NULL CONSTRAINT FK_Secteur_Reservoir REFERENCES reseau.Reservoir(id_reservoir)
 );
 
-CREATE TABLE pilotage.Affectation (
-    id_affectation   BIGINT IDENTITY(1,1) CONSTRAINT PK_Affectation PRIMARY KEY,
-    date_affectation DATE NOT NULL,
-    id_intervention  BIGINT NOT NULL CONSTRAINT FK_Aff_Interv REFERENCES pilotage.Intervention(id_intervention),
-    id_equipe        INT NOT NULL CONSTRAINT FK_Aff_Equipe REFERENCES pilotage.Equipe(id_equipe),
-    ordre_passage    INT NOT NULL,
-    heures           DECIMAL(4,1) NOT NULL,
-    valeur_dh        DECIMAL(12,2) NOT NULL,
-    CONSTRAINT UQ_Affectation UNIQUE (date_affectation, id_intervention)
+CREATE TABLE reseau.Mesure_Reseau (
+    id_secteur            INT          NOT NULL CONSTRAINT FK_MesRes_Secteur REFERENCES reseau.Secteur(id_secteur),
+    date_mesure           DATE         NOT NULL,
+    chlore_residuel_mg_l  DECIMAL(4,2) NOT NULL CONSTRAINT CK_MesRes_Chlore CHECK (chlore_residuel_mg_l >= 0),
+    turbidite_ntu         DECIMAL(5,2) NOT NULL,
+    plaintes_gout_odeur   SMALLINT     NOT NULL CONSTRAINT DF_MesRes_Plaintes DEFAULT 0,
+    CONSTRAINT PK_Mesure_Reseau PRIMARY KEY (id_secteur, date_mesure)
 );
-
--- Coefficients culturaux mensuels (Kc, méthode FAO-56)
-CREATE TABLE ref.Coefficient_Cultural (
-    culture  VARCHAR(20) NOT NULL,
-    mois     TINYINT NOT NULL CONSTRAINT CK_Kc_Mois CHECK (mois BETWEEN 1 AND 12),
-    kc       DECIMAL(4,2) NOT NULL CONSTRAINT CK_Kc CHECK (kc BETWEEN 0 AND 1.5),
-    CONSTRAINT PK_Coefficient_Cultural PRIMARY KEY (culture, mois)
-);
-
-CREATE TABLE pilotage.Scenario_Resultat (
-    id_scenario          INT NOT NULL CONSTRAINT FK_ScRes_Scenario REFERENCES pilotage.Scenario(id_scenario) ON DELETE CASCADE,
-    id_barrage           INT NOT NULL CONSTRAINT FK_ScRes_Barrage REFERENCES hydro.Barrage(id_barrage),
-    volume_initial_mm3   DECIMAL(12,2) NOT NULL,
-    volume_final_mm3     DECIMAL(12,2) NOT NULL,
-    taux_final_pct       DECIMAL(5,2)  NOT NULL,
-    taux_min_pct         DECIMAL(5,2)  NOT NULL,
-    jours_sous_critique  INT NOT NULL,
-    date_seuil_critique  DATE NULL,
-    CONSTRAINT PK_Scenario_Resultat PRIMARY KEY (id_scenario, id_barrage)
-);
+GO
 
 /* =====================================================================================
-   8. INTELLIGENCE ARTIFICIELLE (ia) : registre des modèles, entraînements, prévisions
+   3. TERRAIN : bassin, masses d'eau, points de surveillance, sources de pollution
+   ===================================================================================== */
+CREATE TABLE terrain.Bassin (
+    id_bassin        INT IDENTITY(1,1) CONSTRAINT PK_Bassin PRIMARY KEY,
+    nom              NVARCHAR(100) NOT NULL,
+    oued_principal   NVARCHAR(60)  NOT NULL,
+    superficie_km2   INT           NOT NULL
+);
+
+CREATE TABLE terrain.Masse_Eau (
+    id_masse_eau  INT IDENTITY(1,1) CONSTRAINT PK_Masse_Eau PRIMARY KEY,
+    id_bassin     INT           NOT NULL CONSTRAINT FK_Masse_Bassin REFERENCES terrain.Bassin(id_bassin),
+    code          VARCHAR(12)   NOT NULL CONSTRAINT UQ_Masse_Code UNIQUE,
+    nom           NVARCHAR(100) NOT NULL,
+    type_masse    VARCHAR(8)    NOT NULL CONSTRAINT CK_Masse_Type CHECK (type_masse IN ('RIVIERE','RETENUE','NAPPE'))
+);
+
+CREATE TABLE terrain.Point_Surveillance (
+    id_point          INT IDENTITY(1,1) CONSTRAINT PK_Point PRIMARY KEY,
+    code              VARCHAR(20)   NOT NULL CONSTRAINT UQ_Point_Code UNIQUE,
+    nom               NVARCHAR(100) NOT NULL,
+    type_point        VARCHAR(15)   NOT NULL CONSTRAINT CK_Point_Type CHECK (type_point IN
+                      ('RIVIERE','RETENUE','CAPTAGE','PIEZOMETRE','SORTIE_STATION','RESEAU')),
+    id_masse_eau      INT           NULL CONSTRAINT FK_Point_Masse REFERENCES terrain.Masse_Eau(id_masse_eau),
+    pk_km             DECIMAL(6,1)  NULL,              -- point kilométrique le long de l'oued (propagation)
+    latitude          DECIMAL(8,5)  NOT NULL,
+    longitude         DECIMAL(8,5)  NOT NULL,
+    sonde_continue    BIT           NOT NULL CONSTRAINT DF_Point_Sonde DEFAULT 0,
+    frequence_labo_j  TINYINT       NOT NULL CONSTRAINT DF_Point_Freq DEFAULT 7,
+    id_station        INT           NULL CONSTRAINT FK_Point_Station REFERENCES traitement.Station(id_station),
+    id_secteur        INT           NULL CONSTRAINT FK_Point_Secteur REFERENCES reseau.Secteur(id_secteur),
+    actif             BIT           NOT NULL CONSTRAINT DF_Point_Actif DEFAULT 1,
+    CONSTRAINT CK_Point_Pk CHECK (type_point NOT IN ('RIVIERE','RETENUE','CAPTAGE') OR pk_km IS NOT NULL)
+);
+
+CREATE TABLE terrain.Source_Pollution (
+    id_source           INT IDENTITY(1,1) CONSTRAINT PK_Source PRIMARY KEY,
+    code                VARCHAR(20)   NOT NULL CONSTRAINT UQ_Source_Code UNIQUE,
+    nom                 NVARCHAR(100) NOT NULL,
+    type_source         VARCHAR(12)   NOT NULL CONSTRAINT CK_Source_Type CHECK (type_source IN ('INDUSTRIELLE','AGRICOLE','DOMESTIQUE')),
+    activite            NVARCHAR(120) NOT NULL,
+    id_masse_eau        INT           NOT NULL CONSTRAINT FK_Source_Masse REFERENCES terrain.Masse_Eau(id_masse_eau),
+    pk_km               DECIMAL(6,1)  NOT NULL,
+    latitude            DECIMAL(8,5)  NOT NULL,
+    longitude           DECIMAL(8,5)  NOT NULL,
+    debit_rejet_m3j     INT           NULL,
+    autorisee           BIT           NOT NULL CONSTRAINT DF_Source_Autorisee DEFAULT 1,
+    contact_exploitant  NVARCHAR(120) MASKED WITH (FUNCTION = 'email()') NULL
+);
+
+/* Empreinte de chaque source : apport de concentration au point de rejet pour une intensité 1.
+   Sert à la simulation, au traçage par similarité (T-SQL) et à l'évaluation du réseau de traçage. */
+CREATE TABLE terrain.Signature_Source (
+    id_source     INT   NOT NULL CONSTRAINT FK_Sig_Source REFERENCES terrain.Source_Pollution(id_source),
+    id_parametre  INT   NOT NULL CONSTRAINT FK_Sig_Param REFERENCES ref.Parametre_Qualite(id_parametre),
+    apport        FLOAT NOT NULL,                    -- négatif possible (oxygène consommé, pH abaissé)
+    CONSTRAINT PK_Signature PRIMARY KEY (id_source, id_parametre)
+);
+
+/* Graphe hydraulique : sources -> points -> captage -> station -> réservoir -> secteur (MATCH, SHORTEST_PATH). */
+CREATE TABLE terrain.Noeud (
+    code        VARCHAR(20)   NOT NULL CONSTRAINT UQ_Noeud_Code UNIQUE,
+    nom         NVARCHAR(100) NOT NULL,
+    type_noeud  VARCHAR(10)   NOT NULL CONSTRAINT CK_Noeud_Type CHECK (type_noeud IN ('SOURCE','POINT','STATION','RESERVOIR','SECTEUR')),
+    id_objet    INT           NOT NULL
+) AS NODE;
+
+CREATE TABLE terrain.Ecoulement (
+    distance_km      FLOAT NOT NULL,
+    temps_transit_h  FLOAT NOT NULL
+) AS EDGE;
+GO
+
+/* =====================================================================================
+   4. MESURES : météo, sondes en continu, laboratoire
+   ===================================================================================== */
+CREATE TABLE mesure.Meteo (
+    date_jour          DATE         NOT NULL CONSTRAINT PK_Meteo PRIMARY KEY,
+    pluie_mm           DECIMAL(5,1) NOT NULL CONSTRAINT CK_Meteo_Pluie CHECK (pluie_mm BETWEEN 0 AND 300),
+    temperature_air_c  DECIMAL(4,1) NOT NULL,
+    ensoleillement_h   DECIMAL(3,1) NOT NULL CONSTRAINT CK_Meteo_Soleil CHECK (ensoleillement_h BETWEEN 0 AND 15)
+);
+
+/* Sondes multiparamètres : moyennes journalières. NULL = donnée manquante (panne de transmission). */
+CREATE TABLE mesure.Mesure_Sonde (
+    id_point            INT          NOT NULL CONSTRAINT FK_Sonde_Point REFERENCES terrain.Point_Surveillance(id_point),
+    date_mesure         DATE         NOT NULL,
+    temperature_c       DECIMAL(4,1) NULL,
+    ph                  DECIMAL(4,2) NULL CONSTRAINT CK_Sonde_Ph CHECK (ph BETWEEN 0 AND 14),
+    conductivite_us     DECIMAL(7,1) NULL CONSTRAINT CK_Sonde_Cond CHECK (conductivite_us >= 0),
+    turbidite_ntu       DECIMAL(7,2) NULL CONSTRAINT CK_Sonde_Turb CHECK (turbidite_ntu >= 0),
+    oxygene_mg_l        DECIMAL(5,2) NULL CONSTRAINT CK_Sonde_O2 CHECK (oxygene_mg_l >= 0),
+    nitrates_mg_l       DECIMAL(6,2) NULL CONSTRAINT CK_Sonde_NO3 CHECK (nitrates_mg_l >= 0),
+    ammonium_mg_l       DECIMAL(6,3) NULL CONSTRAINT CK_Sonde_NH4 CHECK (ammonium_mg_l >= 0),
+    cot_mg_l            DECIMAL(5,2) NULL CONSTRAINT CK_Sonde_COT CHECK (cot_mg_l >= 0),
+    chlorophylle_ug_l   DECIMAL(6,1) NULL CONSTRAINT CK_Sonde_Chl CHECK (chlorophylle_ug_l >= 0),
+    phycocyanine_ug_l   DECIMAL(6,2) NULL CONSTRAINT CK_Sonde_PC CHECK (phycocyanine_ug_l >= 0),
+    statut_donnee       VARCHAR(9)   NOT NULL CONSTRAINT DF_Sonde_Statut DEFAULT 'BRUTE'
+                        CONSTRAINT CK_Sonde_Statut CHECK (statut_donnee IN ('BRUTE','VALIDE','SUSPECTE')),
+    CONSTRAINT PK_Mesure_Sonde PRIMARY KEY (id_point, date_mesure)
+);
+
+CREATE TABLE mesure.Prelevement (
+    id_prelevement    INT IDENTITY(1,1) CONSTRAINT PK_Prelevement PRIMARY KEY,
+    id_point          INT           NOT NULL CONSTRAINT FK_Prel_Point REFERENCES terrain.Point_Surveillance(id_point),
+    date_prelevement  DATE          NOT NULL,
+    laboratoire       NVARCHAR(60)  NOT NULL,
+    preleveur         NVARCHAR(60)  MASKED WITH (FUNCTION = 'partial(1,"*****",0)') NULL,
+    statut            VARCHAR(10)   NOT NULL CONSTRAINT DF_Prel_Statut DEFAULT 'EN_ATTENTE'
+                      CONSTRAINT CK_Prel_Statut CHECK (statut IN ('EN_ATTENTE','VALIDE')),
+    date_resultat     DATE          NULL,
+    CONSTRAINT UQ_Prelevement UNIQUE (id_point, date_prelevement),
+    CONSTRAINT CK_Prel_Dates CHECK (date_resultat IS NULL OR date_resultat >= date_prelevement)
+);
+
+CREATE TABLE mesure.Resultat_Analyse (
+    id_prelevement  INT     NOT NULL CONSTRAINT FK_Res_Prel REFERENCES mesure.Prelevement(id_prelevement),
+    id_parametre    INT     NOT NULL CONSTRAINT FK_Res_Param REFERENCES ref.Parametre_Qualite(id_parametre),
+    valeur          FLOAT   NOT NULL CONSTRAINT CK_Res_Valeur CHECK (valeur >= -50),
+    sous_lq         BIT     NOT NULL CONSTRAINT DF_Res_SousLQ DEFAULT 0,      -- inférieur à la limite de quantification
+    est_conforme    BIT     NOT NULL CONSTRAINT DF_Res_Conforme DEFAULT 1,   -- calculé par trigger selon la norme applicable
+    classe_qualite  TINYINT NULL,                                            -- 1 à 5 (eaux de surface et souterraines)
+    CONSTRAINT PK_Resultat PRIMARY KEY (id_prelevement, id_parametre)
+);
+
+/* Vérité terrain : connue PARCE QUE les données sont simulées. Sert uniquement à évaluer
+   la détection, le traçage et la prévision de propagation. */
+CREATE TABLE mesure.Evenement_Simule (
+    id_evenement    INT IDENTITY(1,1) CONSTRAINT PK_Evenement PRIMARY KEY,
+    id_source       INT           NOT NULL CONSTRAINT FK_Evt_Source REFERENCES terrain.Source_Pollution(id_source),
+    type_evenement  VARCHAR(22)   NOT NULL CONSTRAINT CK_Evt_Type CHECK (type_evenement IN
+                    ('DEVERSEMENT_ACCIDENTEL','REJET_ANORMAL','LESSIVAGE_AGRICOLE','DEBORDEMENT_STEP')),
+    date_debut      DATE          NOT NULL,
+    duree_j         TINYINT       NOT NULL CONSTRAINT CK_Evt_Duree CHECK (duree_j BETWEEN 1 AND 20),
+    intensite       FLOAT         NOT NULL CONSTRAINT CK_Evt_Intensite CHECK (intensite > 0),
+    description     NVARCHAR(200) NULL
+);
+GO
+
+/* =====================================================================================
+   5. TRAITEMENT : exploitation, équipements, lots, recommandations (5.2)
+   ===================================================================================== */
+CREATE TABLE traitement.Exploitation (
+    id_exploitation         INT IDENTITY(1,1) CONSTRAINT PK_Exploitation PRIMARY KEY,
+    id_station              INT          NOT NULL CONSTRAINT FK_Expl_Station REFERENCES traitement.Station(id_station),
+    date_exploitation       DATE         NOT NULL,
+    volume_produit_m3       INT          NOT NULL CONSTRAINT CK_Expl_Volume CHECK (volume_produit_m3 >= 0),
+    -- eau brute
+    turbidite_brute         DECIMAL(7,2) NULL,
+    ph_brut                 DECIMAL(4,2) NULL,
+    temperature_c           DECIMAL(4,1) NULL,
+    cot_brut                DECIMAL(5,2) NULL,
+    ammonium_brut           DECIMAL(6,3) NULL,
+    nitrates_brut           DECIMAL(6,2) NULL,
+    phycocyanine_brute      DECIMAL(6,2) NULL,
+    pesticides_brut_ug_l    DECIMAL(6,3) NULL,
+    -- consignes de traitement
+    dose_coagulant_mg_l     DECIMAL(5,1) NOT NULL CONSTRAINT DF_Expl_Coag DEFAULT 0,
+    dose_cap_mg_l           DECIMAL(5,1) NOT NULL CONSTRAINT DF_Expl_CAP DEFAULT 0,      -- charbon actif en poudre
+    dose_chlore_mg_l        DECIMAL(4,2) NOT NULL,
+    taux_denitratation_pct  DECIMAL(5,1) NOT NULL CONSTRAINT DF_Expl_Denit DEFAULT 0,    -- part du débit sur résine
+    -- eau produite
+    turbidite_traitee       DECIMAL(5,2) NULL,
+    cot_traite              DECIMAL(5,2) NULL,
+    chlore_residuel_mg_l    DECIMAL(4,2) NULL,
+    aluminium_ug_l          DECIMAL(6,1) NULL,
+    thm_ug_l                DECIMAL(6,1) NULL,             -- trihalométhanes : sous-produits de la chloration
+    nitrates_traite         DECIMAL(6,2) NULL,
+    pesticides_traite_ug_l  DECIMAL(6,3) NULL,
+    ecoli_traite            SMALLINT     NULL,
+    energie_kwh             INT          NOT NULL,
+    cout_reactifs_dh        DECIMAL(10,2) NOT NULL,
+    mode_pilotage           VARCHAR(9)   NOT NULL CONSTRAINT DF_Expl_Mode DEFAULT 'OPERATEUR'
+                            CONSTRAINT CK_Expl_Mode CHECK (mode_pilotage IN ('OPERATEUR','IA','REGLE')),
+    CONSTRAINT UQ_Exploitation UNIQUE (id_station, date_exploitation)
+);
+
+CREATE TABLE traitement.Equipement (
+    id_equipement          INT IDENTITY(1,1) CONSTRAINT PK_Equipement PRIMARY KEY,
+    id_station             INT           NOT NULL CONSTRAINT FK_Equip_Station REFERENCES traitement.Station(id_station),
+    code                   VARCHAR(20)   NOT NULL CONSTRAINT UQ_Equip_Code UNIQUE,
+    nom                    NVARCHAR(100) NOT NULL,
+    type_equipement        VARCHAR(13)   NOT NULL CONSTRAINT CK_Equip_Type CHECK (type_equipement IN ('POMPE','POMPE_DOSEUSE','FILTRE')),
+    annee_mise_service     SMALLINT      NOT NULL,
+    seuil_vibration_mm_s   DECIMAL(4,1)  NULL                -- zone d'alarme (classes de sévérité ISO 10816)
+);
+
+CREATE TABLE traitement.Mesure_Equipement (
+    id_equipement         INT          NOT NULL CONSTRAINT FK_MesEq_Equip REFERENCES traitement.Equipement(id_equipement),
+    date_mesure           DATE         NOT NULL,
+    vibration_mm_s        DECIMAL(5,2) NULL,
+    temperature_palier_c  DECIMAL(5,1) NULL,
+    courant_a             DECIMAL(6,1) NULL,
+    debit_m3h             DECIMAL(7,1) NULL,
+    perte_charge_m        DECIMAL(4,2) NULL,              -- filtres : colmatage
+    heures_marche         DECIMAL(4,1) NOT NULL CONSTRAINT DF_MesEq_Heures DEFAULT 24,
+    CONSTRAINT PK_Mesure_Equipement PRIMARY KEY (id_equipement, date_mesure)
+);
+
+CREATE TABLE traitement.Panne (
+    id_panne        INT IDENTITY(1,1) CONSTRAINT PK_Panne PRIMARY KEY,
+    id_equipement   INT           NOT NULL CONSTRAINT FK_Panne_Equip REFERENCES traitement.Equipement(id_equipement),
+    date_panne      DATE          NOT NULL,
+    duree_arret_h   SMALLINT      NOT NULL,
+    type_panne      NVARCHAR(60)  NOT NULL,
+    description     NVARCHAR(200) NULL
+);
+
+CREATE TABLE traitement.Lot_Production (           -- un lot = la production d'une station sur une journée
+    id_lot                 INT IDENTITY(1,1) CONSTRAINT PK_Lot PRIMARY KEY,
+    id_station             INT           NOT NULL CONSTRAINT FK_Lot_Station REFERENCES traitement.Station(id_station),
+    date_production        DATE          NOT NULL,
+    volume_m3              INT           NOT NULL,
+    conforme               BIT           NOT NULL,
+    motif_non_conformite   NVARCHAR(300) NULL,
+    CONSTRAINT UQ_Lot UNIQUE (id_station, date_production)
+);
+
+CREATE TABLE traitement.Recommandation_Dosage (
+    id_recommandation       INT IDENTITY(1,1) CONSTRAINT PK_Reco PRIMARY KEY,
+    id_station              INT           NOT NULL CONSTRAINT FK_Reco_Station REFERENCES traitement.Station(id_station),
+    date_cible              DATE          NOT NULL,
+    origine                 VARCHAR(5)    NOT NULL CONSTRAINT CK_Reco_Origine CHECK (origine IN ('IA','REGLE')),
+    dose_coagulant_mg_l     DECIMAL(5,1)  NOT NULL,
+    dose_cap_mg_l           DECIMAL(5,1)  NOT NULL,
+    dose_chlore_mg_l        DECIMAL(4,2)  NOT NULL,
+    taux_denitratation_pct  DECIMAL(5,1)  NOT NULL,
+    turbidite_prevue        DECIMAL(5,2)  NULL,
+    thm_prevu               DECIMAL(6,1)  NULL,
+    chlore_residuel_prevu   DECIMAL(4,2)  NULL,
+    nitrates_prevu          DECIMAL(6,2)  NULL,
+    cout_prevu_dh           DECIMAL(10,2) NOT NULL,
+    cout_operateur_dh       DECIMAL(10,2) NULL,            -- coût réel du même jour avec les doses de l'opérateur
+    id_entrainement         INT           NULL,
+    statut                  VARCHAR(9)    NOT NULL CONSTRAINT DF_Reco_Statut DEFAULT 'PROPOSEE'
+                            CONSTRAINT CK_Reco_Statut CHECK (statut IN ('PROPOSEE','APPLIQUEE','REJETEE')),
+    CONSTRAINT UQ_Reco UNIQUE (id_station, date_cible, origine)
+);
+GO
+
+/* =====================================================================================
+   6. PILOTAGE : incidents, alertes, interventions, notifications
+   ===================================================================================== */
+CREATE TABLE pilotage.Alerte (
+    id_alerte      BIGINT IDENTITY(1,1) CONSTRAINT PK_Alerte PRIMARY KEY,
+    date_alerte    DATE          NOT NULL,
+    horodatage     DATETIME2(0)  NOT NULL CONSTRAINT DF_Alerte_Horo DEFAULT SYSDATETIME(),
+    categorie      VARCHAR(15)   NOT NULL CONSTRAINT CK_Alerte_Cat CHECK (categorie IN
+                   ('NON_CONFORMITE','DEPASSEMENT','POLLUTION','PROPAGATION','EUTROPHISATION','MICROBIOLOGIE',
+                    'TRAITEMENT','MAINTENANCE','DONNEE_CAPTEUR','DERIVE_MODELE','EPISODE_BASSIN')),
+    niveau         VARCHAR(9)    NOT NULL CONSTRAINT CK_Alerte_Niveau CHECK (niveau IN ('Info','Attention','Critique')),
+    origine        VARCHAR(7)    NOT NULL CONSTRAINT CK_Alerte_Origine CHECK (origine IN ('REGLE','IA','LABO','TRIGGER')),
+    id_point       INT           NULL CONSTRAINT FK_Alerte_Point REFERENCES terrain.Point_Surveillance(id_point),
+    id_station     INT           NULL CONSTRAINT FK_Alerte_Station REFERENCES traitement.Station(id_station),
+    id_equipement  INT           NULL CONSTRAINT FK_Alerte_Equip REFERENCES traitement.Equipement(id_equipement),
+    message        NVARCHAR(500) NOT NULL,
+    traitee        BIT           NOT NULL CONSTRAINT DF_Alerte_Traitee DEFAULT 0
+);
+
+CREATE TABLE pilotage.Incident (
+    id_incident            INT IDENTITY(1,1) CONSTRAINT PK_Incident PRIMARY KEY,
+    date_detection         DATE          NOT NULL,
+    id_point_detection     INT           NOT NULL CONSTRAINT FK_Inc_Point REFERENCES terrain.Point_Surveillance(id_point),
+    origine_detection      VARCHAR(5)    NOT NULL CONSTRAINT CK_Inc_Origine CHECK (origine_detection IN ('IA','REGLE','LABO')),
+    score                  FLOAT         NULL,
+    signature_observee     NVARCHAR(MAX) NULL CONSTRAINT CK_Inc_Json CHECK (signature_observee IS NULL OR ISJSON(signature_observee) = 1),
+    id_source_presumee     INT           NULL CONSTRAINT FK_Inc_Source REFERENCES terrain.Source_Pollution(id_source),
+    methode_tracage        VARCHAR(9)    NULL CONSTRAINT CK_Inc_Methode CHECK (methode_tracage IN ('IA','SIGNATURE')),
+    confiance              FLOAT         NULL,
+    statut                 VARCHAR(13)   NOT NULL CONSTRAINT DF_Inc_Statut DEFAULT 'OUVERT'
+                           CONSTRAINT CK_Inc_Statut CHECK (statut IN ('OUVERT','EN_ENQUETE','CONFIRME','CLOS','FAUSSE_ALERTE')),
+    id_evenement_reel      INT           NULL CONSTRAINT FK_Inc_Evt REFERENCES mesure.Evenement_Simule(id_evenement),
+    CONSTRAINT UQ_Incident UNIQUE (date_detection, id_point_detection)
+);
+
+CREATE TABLE pilotage.Prevision_Propagation (
+    id_incident          INT          NOT NULL CONSTRAINT FK_Prop_Incident REFERENCES pilotage.Incident(id_incident),
+    id_point             INT          NOT NULL CONSTRAINT FK_Prop_Point REFERENCES terrain.Point_Surveillance(id_point),
+    date_arrivee_prevue  DATE         NOT NULL,
+    attenuation          DECIMAL(5,3) NOT NULL,          -- part de la perturbation qui atteint le point
+    CONSTRAINT PK_Propagation PRIMARY KEY (id_incident, id_point)
+);
+
+CREATE TABLE pilotage.Intervention (
+    id_intervention    INT IDENTITY(1,1) CONSTRAINT PK_Intervention PRIMARY KEY,
+    type_intervention  VARCHAR(21)   NOT NULL CONSTRAINT CK_Interv_Type CHECK (type_intervention IN
+                       ('PRELEVEMENT_RENFORCE','INSPECTION_SOURCE','MAINTENANCE','AJUSTEMENT_TRAITEMENT',
+                        'FERMETURE_CAPTAGE','PURGE_RESEAU','ETALONNAGE_SONDE')),
+    objet              NVARCHAR(250) NOT NULL,
+    priorite           TINYINT       NOT NULL CONSTRAINT CK_Interv_Prio CHECK (priorite BETWEEN 1 AND 3),   -- 1 = urgent
+    id_alerte          BIGINT        NULL CONSTRAINT FK_Interv_Alerte REFERENCES pilotage.Alerte(id_alerte),
+    id_incident        INT           NULL CONSTRAINT FK_Interv_Incident REFERENCES pilotage.Incident(id_incident),
+    id_point           INT           NULL CONSTRAINT FK_Interv_Point REFERENCES terrain.Point_Surveillance(id_point),
+    id_station         INT           NULL CONSTRAINT FK_Interv_Station REFERENCES traitement.Station(id_station),
+    id_equipement      INT           NULL CONSTRAINT FK_Interv_Equip REFERENCES traitement.Equipement(id_equipement),
+    date_ouverture     DATE          NOT NULL,
+    date_cloture       DATE          NULL,
+    statut             VARCHAR(9)    NOT NULL CONSTRAINT DF_Interv_Statut DEFAULT 'OUVERTE'
+                       CONSTRAINT CK_Interv_Statut CHECK (statut IN ('OUVERTE','EN_COURS','CLOTUREE')),
+    CONSTRAINT CK_Interv_Cloture CHECK ((statut = 'CLOTUREE' AND date_cloture IS NOT NULL) OR (statut <> 'CLOTUREE' AND date_cloture IS NULL))
+);
+
+CREATE TABLE pilotage.Abonnement_Alerte (          -- qui reçoit quoi : routage des alertes multicanaux
+    id_abonnement  INT IDENTITY(1,1) CONSTRAINT PK_Abonnement PRIMARY KEY,
+    destinataire   NVARCHAR(100) NOT NULL,
+    contact        NVARCHAR(120) MASKED WITH (FUNCTION = 'email()') NOT NULL,
+    canal          VARCHAR(15)   NOT NULL CONSTRAINT CK_Abo_Canal CHECK (canal IN ('EMAIL','SMS','TABLEAU_DE_BORD')),
+    categorie      VARCHAR(15)   NULL,                  -- NULL = toutes les catégories
+    niveau_min     VARCHAR(9)    NOT NULL CONSTRAINT CK_Abo_Niveau CHECK (niveau_min IN ('Info','Attention','Critique')),
+    id_station     INT           NULL CONSTRAINT FK_Abo_Station REFERENCES traitement.Station(id_station)
+);
+
+CREATE TABLE pilotage.Notification (
+    id_notification  BIGINT IDENTITY(1,1) CONSTRAINT PK_Notification PRIMARY KEY,
+    id_alerte        BIGINT       NOT NULL CONSTRAINT FK_Notif_Alerte REFERENCES pilotage.Alerte(id_alerte),
+    id_abonnement    INT          NOT NULL CONSTRAINT FK_Notif_Abo REFERENCES pilotage.Abonnement_Alerte(id_abonnement),
+    statut           VARCHAR(9)   NOT NULL CONSTRAINT DF_Notif_Statut DEFAULT 'A_ENVOYER'
+                     CONSTRAINT CK_Notif_Statut CHECK (statut IN ('A_ENVOYER','ENVOYEE','ECHEC')),
+    date_creation    DATETIME2(0) NOT NULL CONSTRAINT DF_Notif_Creation DEFAULT SYSDATETIME(),
+    date_envoi       DATETIME2(0) NULL,
+    CONSTRAINT UQ_Notification UNIQUE (id_alerte, id_abonnement)
+);
+GO
+
+/* =====================================================================================
+   7. INTELLIGENCE ARTIFICIELLE
    ===================================================================================== */
 CREATE TABLE ia.Modele (
-    id_modele     INT IDENTITY(1,1) CONSTRAINT PK_Modele PRIMARY KEY,
-    code          VARCHAR(30)   NOT NULL CONSTRAINT UQ_Modele_Code UNIQUE,
-    tache         NVARCHAR(100) NOT NULL,
-    architecture  NVARCHAR(200) NOT NULL,
-    type_probleme VARCHAR(20)   NOT NULL CONSTRAINT CK_Modele_Type CHECK (type_probleme IN ('REGRESSION','CLASSIFICATION','ANOMALIE'))
+    id_modele      INT IDENTITY(1,1) CONSTRAINT PK_Modele PRIMARY KEY,
+    code           VARCHAR(20)   NOT NULL CONSTRAINT UQ_Modele_Code UNIQUE,
+    nom            NVARCHAR(100) NOT NULL,
+    architecture   NVARCHAR(200) NOT NULL,
+    sous_partie    CHAR(3)       NOT NULL CONSTRAINT CK_Modele_Partie CHECK (sous_partie IN ('5.1','5.2')),
+    tache          NVARCHAR(200) NOT NULL,
+    type_probleme  VARCHAR(15)   NOT NULL CONSTRAINT CK_Modele_Type CHECK (type_probleme IN
+                   ('REGRESSION','CLASSIFICATION','ANOMALIE','OPTIMISATION'))
 );
 
 CREATE TABLE ia.Entrainement (
-    id_entrainement    INT IDENTITY(1,1) CONSTRAINT PK_Entrainement PRIMARY KEY,
-    id_modele          INT NOT NULL CONSTRAINT FK_Entr_Modele REFERENCES ia.Modele(id_modele),
-    date_entrainement  DATETIME2(0) NOT NULL CONSTRAINT DF_Entr_Date DEFAULT SYSDATETIME(),
-    duree_s            DECIMAL(8,1) NOT NULL,
-    nb_epoques         INT NULL,
-    nb_app             INT NOT NULL,
-    nb_test            INT NOT NULL,
-    hyperparametres    NVARCHAR(MAX) NOT NULL CONSTRAINT CK_Entr_HP  CHECK (ISJSON(hyperparametres) = 1),
-    metriques          NVARCHAR(MAX) NOT NULL CONSTRAINT CK_Entr_Met CHECK (ISJSON(metriques) = 1),
-    fichier_modele     NVARCHAR(260) NULL,
-    en_production      BIT NOT NULL CONSTRAINT DF_Entr_Prod DEFAULT 0
+    id_entrainement   INT IDENTITY(1,1) CONSTRAINT PK_Entrainement PRIMARY KEY,
+    id_modele         INT           NOT NULL CONSTRAINT FK_Entr_Modele REFERENCES ia.Modele(id_modele),
+    date_entrainement DATETIME2(0)  NOT NULL CONSTRAINT DF_Entr_Date DEFAULT SYSDATETIME(),
+    duree_s           DECIMAL(8,1)  NULL,
+    nb_epoques        INT           NULL,
+    nb_app            INT           NULL,
+    nb_test           INT           NULL,
+    hyperparametres   NVARCHAR(MAX) NULL CONSTRAINT CK_Entr_Hyper CHECK (hyperparametres IS NULL OR ISJSON(hyperparametres) = 1),
+    metriques         NVARCHAR(MAX) NOT NULL CONSTRAINT CK_Entr_Metriques CHECK (ISJSON(metriques) = 1),
+    fichier_modele    NVARCHAR(260) NULL,
+    en_production     BIT           NOT NULL CONSTRAINT DF_Entr_Prod DEFAULT 1
 );
 
 CREATE TABLE ia.Prevision (
     id_prevision     BIGINT IDENTITY(1,1) CONSTRAINT PK_Prevision PRIMARY KEY,
-    type_prevision   VARCHAR(20) NOT NULL CONSTRAINT CK_Prev_Type CHECK (type_prevision IN ('CONSOMMATION','CONSO_7J','APPORT_BARRAGE','RISQUE_QUALITE')),
-    id_objet         INT NOT NULL,                 -- id_zone | id_barrage | id_point
-    date_cible       DATE NOT NULL,
-    valeur           DECIMAL(16,4) NOT NULL,       -- m³ | Mm³ | probabilité (0-1)
-    borne_basse      DECIMAL(16,4) NULL,           -- intervalle de prévision
-    borne_haute      DECIMAL(16,4) NULL,
-    id_entrainement  INT NOT NULL CONSTRAINT FK_Prev_Entr REFERENCES ia.Entrainement(id_entrainement),
-    date_generation  DATETIME2(0) NOT NULL CONSTRAINT DF_Prev_Date DEFAULT SYSDATETIME(),
-    CONSTRAINT UQ_Prevision UNIQUE (type_prevision, id_objet, date_cible, id_entrainement)
+    id_entrainement  INT          NOT NULL CONSTRAINT FK_Prev_Entr REFERENCES ia.Entrainement(id_entrainement),
+    type_prevision   VARCHAR(22)  NOT NULL CONSTRAINT CK_Prev_Type CHECK (type_prevision IN
+                     ('TURBIDITE_CAPTAGE','COT_CAPTAGE','AMMONIUM_CAPTAGE','CHLOROPHYLLE_RETENUE','RISQUE_ECOLI')),
+    id_point         INT          NOT NULL CONSTRAINT FK_Prev_Point REFERENCES terrain.Point_Surveillance(id_point),
+    date_generation  DATE         NOT NULL,
+    date_cible       DATE         NOT NULL,
+    horizon_j        TINYINT      NOT NULL,
+    valeur           FLOAT        NOT NULL,
+    borne_basse      FLOAT        NULL,
+    borne_haute      FLOAT        NULL
 );
 
 CREATE TABLE ia.Score_Anomalie (
     id_score         BIGINT IDENTITY(1,1) CONSTRAINT PK_Score PRIMARY KEY,
-    id_secteur       INT NOT NULL CONSTRAINT FK_Score_Secteur REFERENCES distrib.Secteur_Reseau(id_secteur),
-    date_mesure      DATE NOT NULL,
-    score            DECIMAL(12,6) NOT NULL,       -- écart au comportement normal (résidus standardisés)
-    seuil            DECIMAL(12,6) NOT NULL,
-    est_anomalie     AS CAST(CASE WHEN score > seuil THEN 1 ELSE 0 END AS BIT),
-    id_entrainement  INT NOT NULL CONSTRAINT FK_Score_Entr REFERENCES ia.Entrainement(id_entrainement),
-    traite           BIT NOT NULL CONSTRAINT DF_Score_Traite DEFAULT 0,
-    CONSTRAINT UQ_Score UNIQUE (id_secteur, date_mesure, id_entrainement)
+    id_entrainement  INT           NOT NULL CONSTRAINT FK_Score_Entr REFERENCES ia.Entrainement(id_entrainement),
+    type_objet       VARCHAR(10)   NOT NULL CONSTRAINT CK_Score_Type CHECK (type_objet IN ('POINT','EQUIPEMENT')),
+    id_objet         INT           NOT NULL,
+    date_score       DATE          NOT NULL,
+    score            FLOAT         NOT NULL,
+    seuil            FLOAT         NOT NULL,
+    est_anomalie     BIT           NOT NULL,
+    detail           NVARCHAR(MAX) NULL CONSTRAINT CK_Score_Detail CHECK (detail IS NULL OR ISJSON(detail) = 1),
+    CONSTRAINT UQ_Score UNIQUE (id_entrainement, type_objet, id_objet, date_score)
 );
+
+CREATE TABLE ia.Tracage (                          -- probabilités de provenance données par le réseau de traçage
+    id_tracage       BIGINT IDENTITY(1,1) CONSTRAINT PK_Tracage PRIMARY KEY,
+    id_entrainement  INT     NOT NULL CONSTRAINT FK_Trac_Entr REFERENCES ia.Entrainement(id_entrainement),
+    id_point         INT     NOT NULL CONSTRAINT FK_Trac_Point REFERENCES terrain.Point_Surveillance(id_point),
+    date_detection   DATE    NOT NULL,
+    id_source        INT     NOT NULL CONSTRAINT FK_Trac_Source REFERENCES terrain.Source_Pollution(id_source),
+    probabilite      FLOAT   NOT NULL CONSTRAINT CK_Trac_Proba CHECK (probabilite BETWEEN 0 AND 1),
+    rang             TINYINT NOT NULL
+);
+GO
 
 /* =====================================================================================
-   9. AUDIT ET SÉCURITÉ
+   8. AUDIT ET SÉCURITÉ
    ===================================================================================== */
-CREATE TABLE audit.Journal_Operation (
-    id_journal   BIGINT IDENTITY(1,1) CONSTRAINT PK_Journal PRIMARY KEY,
-    date_op      DATETIME2(0) NOT NULL CONSTRAINT DF_Journal_Date DEFAULT SYSDATETIME(),
-    utilisateur  NVARCHAR(128) NOT NULL CONSTRAINT DF_Journal_User DEFAULT ORIGINAL_LOGIN(),
-    operation    VARCHAR(50) NOT NULL,
-    details      NVARCHAR(500) NULL
-);
-
 CREATE TABLE audit.Journal_Erreur (
-    id_erreur    BIGINT IDENTITY(1,1) CONSTRAINT PK_Erreur PRIMARY KEY,
-    date_erreur  DATETIME2(3) NOT NULL CONSTRAINT DF_Erreur_Date DEFAULT SYSDATETIME(),
-    utilisateur  NVARCHAR(128) NOT NULL CONSTRAINT DF_Erreur_User DEFAULT ORIGINAL_LOGIN(),
-    objet        NVARCHAR(128) NULL,
-    numero       INT NULL,
-    severite     INT NULL,
-    ligne        INT NULL,
-    message      NVARCHAR(4000) NULL,
-    contexte     NVARCHAR(400) NULL
+    id_erreur    INT IDENTITY(1,1) CONSTRAINT PK_Journal_Erreur PRIMARY KEY,
+    horodatage   DATETIME2(0)   NOT NULL CONSTRAINT DF_JErr_Horo DEFAULT SYSDATETIME(),
+    utilisateur  SYSNAME        NOT NULL CONSTRAINT DF_JErr_User DEFAULT SUSER_SNAME(),
+    procedure_   SYSNAME        NULL,
+    numero       INT            NULL,
+    message      NVARCHAR(2000) NULL
 );
 
-CREATE TABLE audit.Execution_Traitement (
-    id_execution  BIGINT IDENTITY(1,1) CONSTRAINT PK_Execution PRIMARY KEY,
-    id_lot        UNIQUEIDENTIFIER NOT NULL,
-    etape         NVARCHAR(100) NOT NULL,
-    debut         DATETIME2(3) NOT NULL,
-    fin           DATETIME2(3) NULL,
-    duree_ms AS DATEDIFF(MILLISECOND, debut, fin),
-    statut        VARCHAR(10) NOT NULL CONSTRAINT CK_Exec_Statut CHECK (statut IN ('EN_COURS','SUCCES','ECHEC')),
-    message       NVARCHAR(1000) NULL
+CREATE TABLE audit.Journal_Operation (
+    id_operation  BIGINT IDENTITY(1,1) CONSTRAINT PK_Journal_Operation PRIMARY KEY,
+    horodatage    DATETIME2(0)  NOT NULL CONSTRAINT DF_JOp_Horo DEFAULT SYSDATETIME(),
+    utilisateur   SYSNAME       NOT NULL CONSTRAINT DF_JOp_User DEFAULT SUSER_SNAME(),
+    operation     VARCHAR(40)   NOT NULL,
+    objet         NVARCHAR(200) NULL,
+    detail        NVARCHAR(MAX) NULL
 );
 
 CREATE TABLE audit.Journal_DDL (
-    id_ddl       BIGINT IDENTITY(1,1) CONSTRAINT PK_Journal_DDL PRIMARY KEY,
-    date_ddl     DATETIME2(0) NOT NULL CONSTRAINT DF_DDL_Date DEFAULT SYSDATETIME(),
-    utilisateur  NVARCHAR(128) NOT NULL,
+    id_ddl       INT IDENTITY(1,1) CONSTRAINT PK_Journal_DDL PRIMARY KEY,
+    horodatage   DATETIME2(0)  NOT NULL CONSTRAINT DF_JDDL_Horo DEFAULT SYSDATETIME(),
+    utilisateur  SYSNAME       NOT NULL,
     evenement    NVARCHAR(100) NOT NULL,
-    objet        NVARCHAR(260) NULL,
+    objet        NVARCHAR(256) NULL,
     commande     NVARCHAR(MAX) NULL
 );
 
-CREATE TABLE secu.Utilisateur_Region (       -- périmètre géographique de chaque utilisateur (RLS)
+CREATE TABLE audit.Execution_Traitement (
+    id_execution  INT IDENTITY(1,1) CONSTRAINT PK_Execution PRIMARY KEY,
+    date_cible    DATE           NOT NULL,
+    debut         DATETIME2(3)   NOT NULL CONSTRAINT DF_Exec_Debut DEFAULT SYSDATETIME(),
+    fin           DATETIME2(3)   NULL,
+    statut        VARCHAR(8)     NOT NULL CONSTRAINT CK_Exec_Statut CHECK (statut IN ('EN_COURS','SUCCES','PARTIEL','ECHEC')),
+    message       NVARCHAR(1000) NULL
+);
+
+CREATE TABLE audit.Etape_Traitement (
+    id_etape      INT IDENTITY(1,1) CONSTRAINT PK_Etape_Traitement PRIMARY KEY,
+    id_execution  INT            NOT NULL CONSTRAINT FK_EtapeT_Exec REFERENCES audit.Execution_Traitement(id_execution),
+    ordre         TINYINT        NOT NULL,
+    etape         NVARCHAR(60)   NOT NULL,
+    statut        VARCHAR(6)     NOT NULL CONSTRAINT CK_EtapeT_Statut CHECK (statut IN ('SUCCES','ECHEC')),
+    duree_ms      INT            NOT NULL,
+    lignes        INT            NULL,
+    message       NVARCHAR(1000) NULL
+);
+
+CREATE TABLE secu.Utilisateur_Station (            -- périmètre des exploitants : Row-Level Security
     nom_utilisateur  SYSNAME NOT NULL,
-    id_region        INT NOT NULL CONSTRAINT FK_UR_Region REFERENCES ref.Region(id_region),
-    CONSTRAINT PK_Utilisateur_Region PRIMARY KEY (nom_utilisateur, id_region)
+    id_station       INT     NOT NULL CONSTRAINT FK_UtilSt_Station REFERENCES traitement.Station(id_station),
+    CONSTRAINT PK_Utilisateur_Station PRIMARY KEY (nom_utilisateur, id_station)
 );
 GO
 
 /* =====================================================================================
-   9 bis. MODULES AVANCÉS (version 2.1) : gestion des barrages, transferts, compteurs
+   9. INDEX
    ===================================================================================== */
--- Courbe de gestion : remplissage minimal visé chaque mois (on remplit en hiver pour passer l'été)
-CREATE TABLE hydro.Courbe_Gestion (
-    id_barrage        INT NOT NULL CONSTRAINT FK_CG_Barrage REFERENCES hydro.Barrage(id_barrage),
-    mois              TINYINT NOT NULL CONSTRAINT CK_CG_Mois CHECK (mois BETWEEN 1 AND 12),
-    taux_cible_pct    DECIMAL(5,2) NOT NULL CONSTRAINT CK_CG_Taux CHECK (taux_cible_pct BETWEEN 0 AND 100),
-    CONSTRAINT PK_Courbe_Gestion PRIMARY KEY (id_barrage, mois)
-);
-
--- Transferts inter-bassins possibles (inspiré de l'« autoroute de l'eau » Sebou -> Bouregreg)
-CREATE TABLE hydro.Liaison_Transfert (
-    id_liaison          INT IDENTITY(1,1) CONSTRAINT PK_Liaison_Transfert PRIMARY KEY,
-    id_barrage_source   INT NOT NULL CONSTRAINT FK_LT_Source REFERENCES hydro.Barrage(id_barrage),
-    id_barrage_cible    INT NOT NULL CONSTRAINT FK_LT_Cible  REFERENCES hydro.Barrage(id_barrage),
-    capacite_mm3_jour   DECIMAL(8,4) NOT NULL CONSTRAINT CK_LT_Cap CHECK (capacite_mm3_jour > 0),
-    energie_kwh_m3      DECIMAL(5,3) NOT NULL,               -- pompage
-    libelle             NVARCHAR(150) NOT NULL,
-    CONSTRAINT CK_LT_Boucle CHECK (id_barrage_source <> id_barrage_cible),
-    CONSTRAINT UQ_LT UNIQUE (id_barrage_source, id_barrage_cible)
-);
-
-CREATE TABLE pilotage.Plan_Transfert (
-    id_plan            BIGINT IDENTITY(1,1) CONSTRAINT PK_Plan_Transfert PRIMARY KEY,
-    date_plan          DATE NOT NULL,
-    id_liaison         INT NOT NULL CONSTRAINT FK_PT_Liaison REFERENCES hydro.Liaison_Transfert(id_liaison),
-    volume_mm3         DECIMAL(10,4) NOT NULL CONSTRAINT CK_PT_Volume CHECK (volume_mm3 > 0),
-    nb_jours           INT NOT NULL,
-    energie_mwh        DECIMAL(12,2) NOT NULL,
-    statut             VARCHAR(10) NOT NULL CONSTRAINT DF_PT_Statut DEFAULT 'Propose'
-                       CONSTRAINT CK_PT_Statut CHECK (statut IN ('Propose','Execute')),
-    justification      NVARCHAR(400) NOT NULL
-);
-
--- Anomalies de compteur réelles (VÉRITÉ TERRAIN pour évaluer le détecteur ; jamais vue par l'IA)
-CREATE TABLE distrib.Anomalie_Compteur (
-    id_anomalie     INT IDENTITY(1,1) CONSTRAINT PK_Anomalie_Compteur PRIMARY KEY,
-    id_abonne       INT NOT NULL CONSTRAINT FK_AC_Abonne REFERENCES distrib.Abonne(id_abonne),
-    type_anomalie   VARCHAR(25) NOT NULL CONSTRAINT CK_AC_Type CHECK (type_anomalie IN ('COMPTEUR_BLOQUE','FUITE_APRES_COMPTEUR','FRAUDE')),
-    debut           DATE NOT NULL CONSTRAINT CK_AC_Debut CHECK (DAY(debut) = 1),
-    CONSTRAINT UQ_AC_Abonne UNIQUE (id_abonne)
-);
-
--- Scores de l'autoencodeur sur les profils mensuels des abonnés
-CREATE TABLE ia.Score_Abonne (
-    id_score          BIGINT IDENTITY(1,1) CONSTRAINT PK_Score_Abonne PRIMARY KEY,
-    id_abonne         INT NOT NULL CONSTRAINT FK_SA_Abonne REFERENCES distrib.Abonne(id_abonne),
-    score             DECIMAL(12,6) NOT NULL,
-    seuil             DECIMAL(12,6) NOT NULL,
-    est_suspect       AS CAST(CASE WHEN score > seuil THEN 1 ELSE 0 END AS BIT),
-    segment           TINYINT NULL,                       -- typologie de consommation (k-means sur l'espace latent)
-    anomalie_probable VARCHAR(25) NULL,                    -- interprétation de la forme de l'écart
-    perte_estimee_dh  DECIMAL(10,2) NULL,                  -- manque à gagner annuel estimé
-    id_entrainement   INT NOT NULL CONSTRAINT FK_SA_Entr REFERENCES ia.Entrainement(id_entrainement),
-    CONSTRAINT UQ_Score_Abonne UNIQUE (id_abonne, id_entrainement)
-);
-GO
-
-/* =====================================================================================
-   10. INDEX (requêtes par date, tableau de bord, analytique)
-   ===================================================================================== */
-CREATE INDEX IX_Pluie_Date         ON hydro.Pluviometrie (date_mesure) INCLUDE (id_station, pluie_mm, temperature_c);
-CREATE INDEX IX_MesureB_Date       ON hydro.Mesure_Barrage (id_barrage, date_mesure DESC) INCLUDE (volume_mm3, apport_mm3, lacher_mm3, evaporation_mm3);
-CREATE INDEX IX_Conso_Date         ON distrib.Consommation_Quotidienne (date_conso) INCLUDE (id_zone, volume_m3);
-CREATE INDEX IX_MesureS_Date       ON distrib.Mesure_Secteur (date_mesure) INCLUDE (id_secteur, volume_injecte_m3, volume_facture_m3, debit_nocturne_min_m3h);
-CREATE INDEX IX_Analyse_Date       ON qualite.Analyse (date_prelevement) INCLUDE (id_point, statut);
-CREATE INDEX IX_Alerte_NonTraitee  ON pilotage.Alerte (categorie, date_concernee) INCLUDE (niveau, id_region) WHERE traitee = 0;      -- index filtré
-CREATE INDEX IX_Interv_Ouvertes    ON pilotage.Intervention (statut, priorite) WHERE statut <> 'Cloturee';                           -- index filtré
-CREATE INDEX IX_Prevision_Cible    ON ia.Prevision (type_prevision, id_objet, date_cible) INCLUDE (valeur, date_generation);
-CREATE INDEX IX_Abonne_Secteur     ON distrib.Abonne (id_secteur) INCLUDE (type_abonne, actif);
--- Index COLUMNSTORE : agrégations rapides sur la facturation (millions de lignes en production)
--- Index ajoutés suite aux suggestions de l'optimiseur (audit.sp_RapportPerformance, index manquants)
-CREATE INDEX IX_Score_Entrainement ON ia.Score_Anomalie (id_entrainement, date_mesure) INCLUDE (id_secteur, score, seuil, traite);
-CREATE INDEX IX_Facture_Periode    ON distrib.Facture (periode) INCLUDE (id_abonne, conso_m3, montant_dh, statut);
-CREATE NONCLUSTERED COLUMNSTORE INDEX NCCI_Facture ON distrib.Facture (periode, id_abonne, conso_m3, montant_dh, statut);
+CREATE INDEX IX_Sonde_Date ON mesure.Mesure_Sonde (date_mesure) INCLUDE (turbidite_ntu, nitrates_mg_l, ammonium_mg_l, chlorophylle_ug_l);
+CREATE INDEX IX_Prel_Date ON mesure.Prelevement (date_prelevement, id_point) INCLUDE (statut);
+-- index columnstore : agrégats sur des dizaines de milliers de résultats d'analyses (conformité, tendances)
+CREATE NONCLUSTERED COLUMNSTORE INDEX NCCI_Resultat ON mesure.Resultat_Analyse (id_prelevement, id_parametre, valeur, est_conforme, classe_qualite);
+CREATE INDEX IX_Expl_Date ON traitement.Exploitation (date_exploitation, id_station);
+CREATE INDEX IX_MesEq_Date ON traitement.Mesure_Equipement (date_mesure);
+CREATE INDEX IX_MesRes_Date ON reseau.Mesure_Reseau (date_mesure);
+-- index filtrés : seules les lignes « vivantes » sont indexées
+CREATE INDEX IX_Alerte_NonTraitee ON pilotage.Alerte (date_alerte DESC, niveau) INCLUDE (categorie, message) WHERE traitee = 0;
+CREATE INDEX IX_Notif_AEnvoyer ON pilotage.Notification (date_creation) WHERE statut = 'A_ENVOYER';
+CREATE INDEX IX_Interv_Ouverte ON pilotage.Intervention (priorite, date_ouverture) WHERE statut <> 'CLOTUREE';
+CREATE INDEX IX_Prev_Cible ON ia.Prevision (type_prevision, id_point, date_cible) INCLUDE (valeur, horizon_j, id_entrainement);
+CREATE INDEX IX_Score_Objet ON ia.Score_Anomalie (type_objet, id_objet, date_score) INCLUDE (score, seuil, est_anomalie);
+CREATE INDEX IX_Score_Entr ON ia.Score_Anomalie (id_entrainement);
+CREATE INDEX IX_Tracage_Point ON ia.Tracage (id_point, date_detection, rang);
 GO
 PRINT N'01 — Tables, contraintes et index créés.';
 GO

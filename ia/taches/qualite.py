@@ -1,128 +1,174 @@
-"""Tâche 4 — risque de contamination bactérienne AVANT le résultat du laboratoire.
+"""5.1 — Prévision de la qualité de l'eau brute au captage : turbidité, COT et ammonium à J+1, J+2, J+3.
 
-Le résultat bactériologique arrive 48 h après le prélèvement. Les mesures instantanées
-(turbidité, chlore, température, pluie récente) sont, elles, connues tout de suite :
-le classifieur estime la probabilité de contamination pour agir sans attendre."""
+Entrée : 14 jours x 6 stations de sonde (de l'amont vers le captage) x 4 grandeurs + pluie et saison.
+La pollution et la turbidité descendent la rivière (~45 km/j) : ce qui est mesuré en amont aujourd'hui
+arrive au captage dans 1 à 4 jours. Deux réseaux récurrents sont mis en concurrence (GRU, LSTM),
+contre deux références : la persistance (demain = aujourd'hui) et une régression ridge sur la même fenêtre."""
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (average_precision_score, confusion_matrix, f1_score, fbeta_score, precision_recall_curve, precision_score,
-                             recall_score, roc_auc_score, roc_curve)
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import Ridge
 
-from .. import explicabilite, graphiques, modeles
-from ..config import GRAINE, HYPERPARAMETRES, PART_VALIDATION
-from . import ResultatTache
+from .. import graphiques as g
+from ..config import HYPERPARAMETRES, POINTS_SONDES
+from ..explicabilite import importance_permutation
+from ..modeles import arret_precoce, fixer_graines, recurrent
+from . import Normaliseur, ResultatTache, bornes_temporelles, fenetres, mae, meteo, sauver_modele, tableau_sondes, verdict
 
-CODE = "MLP_QUALITE"
-TYPES_POINT = ["SORTIE_TRAITEMENT", "RESERVOIR", "RESEAU", "DESSALEMENT"]
-
-
-def caracteristiques(df: pd.DataFrame) -> pd.DataFrame:
-    X = pd.DataFrame({
-        "ph": df["ph"], "turbidite": np.log1p(df["turbidite_ntu"]), "chlore": df["chlore_mgl"],
-        "nitrates": df["nitrates_mgl"], "conductivite": df["conductivite_uscm"] / 1000,
-        "temperature": df["temperature_c"], "pluie_3j": df["pluie_3j_mm"],
-    }, index=df.index).astype(float)
-    for t in TYPES_POINT:
-        X["type_" + t] = (df["type_point"] == t).astype(float)
-    return X
+GRANDEURS_ENTREE = ["turbidite_ntu", "cot_mg_l", "ammonium_mg_l", "conductivite_us"]
+CIBLES = [("turbidite_ntu", "TURBIDITE_CAPTAGE", "NTU"), ("cot_mg_l", "COT_CAPTAGE", "mg/L"), ("ammonium_mg_l", "AMMONIUM_CAPTAGE", "mg/L")]
+HORIZON = 3
 
 
-def regle_metier(df: pd.DataFrame) -> np.ndarray:
-    """Pratique actuelle : on s'inquiète si le chlore est trop bas ou l'eau trop trouble."""
-    return ((df["chlore_mgl"] < 0.2) | (df["turbidite_ntu"] > 5)).to_numpy().astype(int)
+def preparer(donnees: dict):
+    large = tableau_sondes(donnees["sondes"])
+    met = meteo(donnees["sondes"]).reindex(large.index).ffill()
+    colonnes = [(p, v) for p in POINTS_SONDES for v in GRANDEURS_ENTREE]
+    X = large[colonnes].to_numpy(dtype="float64")
+    # turbidité et ammonium : log(1+x), distributions très asymétriques (crues, rejets)
+    for j, (_, v) in enumerate(colonnes):
+        if v in ("turbidite_ntu", "ammonium_mg_l"):
+            X[:, j] = np.log1p(X[:, j])
+    X = np.column_stack([X, np.log1p(met[["pluie_mm", "pluie_3j"]].to_numpy()), met[["saison_sin", "saison_cos"]].to_numpy()])
+    Yb = large[[("CAPTAGE-OER", c) for c, _, _ in CIBLES]].to_numpy(dtype="float64")
+    Y = np.column_stack([np.log1p(Yb[:, 0]), Yb[:, 1], np.log1p(Yb[:, 2])])
+    return large.index, X, Y, Yb
 
 
-def seuil_f_beta(y, p, beta: float) -> float:
-    """Seuil qui maximise le F-bêta : avec bêta = 2, rater une contamination compte 4 fois plus qu'une
-    fausse alerte (une rechloration préventive coûte peu, une épidémie beaucoup).
-    Plus stable qu'une contrainte stricte de rappel quand la validation ne contient que ~15 cas positifs."""
-    precision, rappel, seuils = precision_recall_curve(y, p)
-    f = (1 + beta ** 2) * precision * rappel / np.clip(beta ** 2 * precision + rappel, 1e-12, None)
-    return float(seuils[int(np.argmax(f[:-1]))])
+def vers_physique(Y: np.ndarray) -> np.ndarray:
+    """(n, horizon, 3) en échelle transformée -> unités physiques."""
+    Z = Y.copy()
+    Z[..., 0] = np.expm1(Z[..., 0])
+    Z[..., 2] = np.expm1(Z[..., 2])
+    return Z
 
 
-def entrainer(df_q: pd.DataFrame, dossier: Path) -> ResultatTache:
-    hp = HYPERPARAMETRES[CODE]
-    t0 = time.time()
-    connu = df_q[df_q["contamine"].notna()].reset_index(drop=True)
-    attente = df_q[df_q["contamine"].isna()].reset_index(drop=True)
-    X, y = caracteristiques(connu).to_numpy("float32"), connu["contamine"].astype(int).to_numpy()
+def executer(donnees: dict, dossier) -> list[ResultatTache]:
+    hp_gru, hp_lstm = HYPERPARAMETRES["GRU_QUALITE"], HYPERPARAMETRES["LSTM_QUALITE"]
+    L = hp_gru["fenetre_jours"]
+    dates, X, Y, Yb = preparer(donnees)
+    Xw, Yw, idx = fenetres(X, Y, L, HORIZON)           # Yw : (n, 3 jours, 3 cibles)
+    d_gen = dates[idx]
+    debut_val, debut_test = bornes_temporelles(pd.Series(dates))
+    app, val, tst = d_gen < debut_val, (d_gen >= debut_val) & (d_gen < debut_test), d_gen >= debut_test
 
-    # analyses indépendantes conditionnellement aux mesures -> découpage aléatoire STRATIFIÉ (classe rare)
-    i_app, i_test = train_test_split(np.arange(len(y)), test_size=hp["part_test"], stratify=y, random_state=GRAINE)
-    i_fit, i_val = train_test_split(i_app, test_size=PART_VALIDATION, stratify=y[i_app], random_state=GRAINE)
-    norm = StandardScaler().fit(X[i_fit])
-    poids = {0: len(y[i_fit]) / (2 * (y[i_fit] == 0).sum()), 1: len(y[i_fit]) / (2 * (y[i_fit] == 1).sum())}
+    # apprentissage résiduel : le réseau prévoit la VARIATION par rapport à la valeur du jour (la persistance
+    # devient le point de départ, le réseau n'a plus qu'à apprendre ce que l'amont et la pluie vont changer)
+    Y0 = Y[idx][:, None, :]
+    D = Yw - Y0
+    nx = Normaliseur().ajuster(Xw[app].reshape(-1, Xw.shape[-1]))
+    ny = Normaliseur().ajuster(D[app].reshape(-1, 3))
+    Xn = nx.transformer(Xw)
+    Yn = ny.transformer(D).reshape(len(D), -1)
+    reel = vers_physique(Yw)
+    depuis_variation = lambda P: vers_physique(Y0 + ny.inverser(P.reshape(-1, HORIZON, 3)))  # noqa: E731
 
-    m = modeles.mlp_classification(X.shape[1], **hp)
-    h = m.fit(norm.transform(X[i_fit]), y[i_fit], validation_data=(norm.transform(X[i_val]), y[i_val]),
-              epochs=hp["epoques_max"], batch_size=hp["lot"], class_weight=poids,
-              callbacks=[modeles.arret_precoce(hp["patience"])], verbose=0)
-    p_val = m.predict(norm.transform(X[i_val]), verbose=0).ravel()
-    p_test = m.predict(norm.transform(X[i_test]), verbose=0).ravel()
-    seuil = seuil_f_beta(y[i_val], p_val, hp["beta"])
-    alerte = (p_test >= seuil).astype(int)
+    # références : persistance (valeur du jour d'émission) et ridge sur la fenêtre aplatie
+    persistance = np.repeat(Yb[idx][:, None, :], HORIZON, axis=1)
+    ridge = Ridge(alpha=3.0).fit(Xn[app | val].reshape((app | val).sum(), -1), Yn[app | val])
+    p_ridge = depuis_variation(ridge.predict(Xn.reshape(len(Xn), -1)))
 
-    lr = LogisticRegression(class_weight="balanced", max_iter=2000).fit(norm.transform(X[i_fit]), y[i_fit])
-    p_lr = lr.predict_proba(norm.transform(X[i_test]))[:, 1]
-    regle = regle_metier(connu.iloc[i_test])
-    yt = y[i_test]
+    resultats, sorties, historiques = {}, {}, {}
+    for code, cellule, hp in (("GRU_QUALITE", "GRU", hp_gru), ("LSTM_QUALITE", "LSTM", hp_lstm)):
+        fixer_graines()
+        t0 = time.time()
+        modele = recurrent(cellule, L, X.shape[1], HORIZON * 3, hp)
+        h = modele.fit(Xn[app], Yn[app], validation_data=(Xn[val], Yn[val]), epochs=hp["epoques_max"], batch_size=hp["lot"],
+                       callbacks=arret_precoce(hp["patience"]), verbose=0, shuffle=True)
+        duree = time.time() - t0
+        prev = depuis_variation(modele.predict(Xn, verbose=0))
+        sorties[code] = (modele, prev, h, duree)
+        historiques[cellule] = h.history
 
-    auc_mlp, auc_lr = float(roc_auc_score(yt, p_test)), float(roc_auc_score(yt, p_lr))
-    cm = confusion_matrix(yt, alerte)
-    fpr_r = float(((regle == 1) & (yt == 0)).sum() / max((yt == 0).sum(), 1))
-    tpr_r = float(recall_score(yt, regle))
-    f_m, t_m, _ = roc_curve(yt, p_test)
-    f_l, t_l, _ = roc_curve(yt, p_lr)
-    figs = [graphiques.courbes_roc({"Réseau de neurones": (f_m, t_m, auc_mlp), "Régression logistique": (f_l, t_l, auc_lr)},
-                                   (fpr_r, tpr_r), dossier, "qualite_roc.png"),
-            graphiques.matrice_confusion(cm, dossier, "qualite_confusion.png")]
-    # Explicabilité : perte d'AUC quand on mélange chaque mesure
-    colonnes = list(caracteristiques(connu.head(1)).columns)
-    importances = explicabilite.importance_permutation(
-        lambda x: m.predict(x, verbose=0).ravel(), norm.transform(X[i_test]), yt,
-        lambda yv, pv: 1 - roc_auc_score(yv, pv), explicabilite.groupes_par_prefixe(colonnes, {"type de point": ("type_",)}))
-    figs.append(graphiques.importance(importances, "Contamination : importance des mesures (permutation)",
-                                      "perte de ROC-AUC quand la mesure est mélangée", dossier, "qualite_importance.png"))
-    chemin = str(dossier / "modeles" / "mlp_qualite.keras")
-    m.save(chemin)
+    # métriques sur le test
+    def erreurs(prev):
+        return {type_: [mae(reel[tst, k, j], prev[tst, k, j]) for k in range(HORIZON)] for j, (_, type_, _) in enumerate(CIBLES)}
 
-    previsions = []
-    if len(attente):
-        p_att = m.predict(norm.transform(caracteristiques(attente).to_numpy("float32")), verbose=0).ravel()
-        previsions = [dict(type_prevision="RISQUE_QUALITE", id_objet=int(pt), date_cible=pd.Timestamp(d).date().isoformat(),
-                           valeur=round(float(p), 4)) for pt, d, p in zip(attente["id_point"], attente["date_prelevement"], p_att)]
+    moyennes = {type_: float(np.mean(np.abs(reel[tst, :, j]))) for j, (_, type_, _) in enumerate(CIBLES)}
 
-    metriques = {
-        "metrique_principale": "ROC-AUC", "valeur_modele": round(auc_mlp, 4),
-        "reference": "Régression logistique", "valeur_reference": round(auc_lr, 4),
-        "verdict": "Réseau de neurones meilleur que la régression logistique" if auc_mlp > auc_lr
-                   else "Régression logistique au moins aussi bonne : relation presque linéaire",
-        "pr_auc": round(float(average_precision_score(yt, p_test)), 4),
-        "seuil_decision": round(seuil, 4), "critere_seuil": f"F{hp['beta']} maximal sur la validation",
-        "f2": round(float(fbeta_score(yt, alerte, beta=2)), 4), "regle_f2": round(float(fbeta_score(yt, regle, beta=2)), 4),
-        "precision": round(float(precision_score(yt, alerte, zero_division=0)), 4),
-        "rappel": round(float(recall_score(yt, alerte)), 4), "f1": round(float(f1_score(yt, alerte)), 4),
-        "matrice_confusion": {"vrais_negatifs": int(cm[0, 0]), "fausses_alertes": int(cm[0, 1]),
-                              "contaminations_manquees": int(cm[1, 0]), "contaminations_detectees": int(cm[1, 1])},
-        "comparaison_regle_metier": ("Le réseau fait mieux que la règle chlore/turbidité au point de fonctionnement"
-                                     if fbeta_score(yt, alerte, beta=2) > fbeta_score(yt, regle, beta=2) else
-                                     "La règle chlore/turbidité reste meilleure au point de fonctionnement : "
-                                     "l'IA est conservée en COMPLÉMENT (classement des risques), pas en remplacement"),
-        "regle_metier": {"precision": round(float(precision_score(yt, regle, zero_division=0)), 4),
-                         "rappel": round(tpr_r, 4), "f1": round(float(f1_score(yt, regle)), 4)},
-        "taux_contamination_pct": round(float(y.mean() * 100), 2),
-        "analyses_en_attente_scorees": len(previsions),
-        "importance_variables": importances,
-    }
-    return ResultatTache(CODE, {**hp, "variables": list(caracteristiques(connu.head(1)).columns)}, metriques,
-                         round(time.time() - t0, 1), len(h.history["loss"]), len(i_app), len(i_test), chemin,
-                         previsions, [], figs, h.history)
+    def erreur_normalisee(err):
+        return float(np.mean([v / moyennes[t] for t, vals in err.items() for v in vals]))
+
+    err_ref = {"Persistance": erreurs(persistance), "Ridge": erreurs(p_ridge)}
+    err_mod = {code: erreurs(sorties[code][1]) for code in sorties}
+    # choix du modèle de production sur la VALIDATION (le test reste aveugle)
+    score_val = {code: float(np.mean([mae(reel[val, :, j], sorties[code][1][val, :, j]) / np.mean(np.abs(reel[val, :, j]))
+                                      for j in range(3)])) for code in sorties}
+    gagnant = min(score_val, key=score_val.get)
+
+    for code, (modele, prev, h, duree) in sorties.items():
+        cellule = code.split("_")[0]
+        hp = hp_gru if cellule == "GRU" else hp_lstm
+        e = err_mod[code]
+        # intervalle 90 % : quantiles des résidus de validation, par cible et par horizon
+        res_val = reel[val] - prev[val]
+        q05, q95 = np.quantile(res_val, 0.05, axis=0), np.quantile(res_val, 0.95, axis=0)
+        couverture = float(np.mean((reel[tst] >= prev[tst] + q05) & (reel[tst] <= prev[tst] + q95)))
+        nm, npers = erreur_normalisee(e), erreur_normalisee(err_ref["Persistance"])
+        m = dict(
+            metrique_principale="Erreur normalisée moyenne (3 paramètres x J+1..J+3, MAE / moyenne)",
+            valeur_modele=round(nm, 4), reference="Persistance", valeur_reference=round(npers, 4),
+            verdict=verdict(nm, npers, nom_ref="la persistance"),
+            erreur_normalisee_ridge=round(erreur_normalisee(err_ref["Ridge"]), 4),
+            note=("La turbidité au captage dépend surtout de la pluie des jours suivants : sans prévision météorologique en entrée, "
+                  "aucune méthode ne bat nettement la persistance à J+1 sur ce paramètre. Le gain vient de l'ammonium et du COT, "
+                  "qui arrivent de l'amont avec un délai de 1 à 4 jours."),
+            mae_par_horizon={t: [round(v, 4) for v in e[t]] for t in e},
+            mae_persistance={t: [round(v, 4) for v in err_ref["Persistance"][t]] for t in e},
+            mae_ridge={t: [round(v, 4) for v in err_ref["Ridge"][t]] for t in e},
+            gain_vs_persistance_pct={t: round(100 * (1 - np.mean(e[t]) / np.mean(err_ref["Persistance"][t])), 1) for t in e},
+            couverture_intervalle_90=round(couverture, 3),
+            score_validation=round(score_val[code], 4),
+            choisi_en_production=code == gagnant,
+            mae_reference={t: round(e[t][0], 4) for t in e},     # utilisé par ia.sp_SurveillerDerive
+        )
+        r = ResultatTache(code, hp, m, duree_s=round(duree, 1), nb_epoques=len(h.history["loss"]),
+                          nb_app=int(app.sum()), nb_test=int(tst.sum()), en_production=code == gagnant, historique=h.history)
+        if code == gagnant:
+            for i in np.where(tst)[0]:
+                d0 = d_gen[i]
+                for k in range(HORIZON):
+                    for j, (_, type_, _) in enumerate(CIBLES):
+                        v = max(float(prev[i, k, j]), 0.0)
+                        r.previsions.append(dict(type_prevision=type_, point="CAPTAGE-OER", date_generation=d0.date().isoformat(),
+                                                 date_cible=(d0 + pd.Timedelta(days=k + 1)).date().isoformat(), horizon_j=k + 1,
+                                                 valeur=round(v, 4), borne_basse=round(max(v + q05[k, j], 0.0), 4),
+                                                 borne_haute=round(v + q95[k, j], 4)))
+            r.fichier_modele = sauver_modele(modele, dossier, code)
+        resultats[code] = r
+
+    # graphiques
+    gr = resultats[gagnant]
+    p = sorties[gagnant][1]
+    dt = d_gen[tst] + pd.Timedelta(days=1)
+    gr.graphiques.append(g.reel_vs_prevu(dt, reel[tst, 0, 0], {f"{gagnant.split('_')[0]} J+1": p[tst, 0, 0], "Persistance": persistance[tst, 0, 0]},
+                                         "Turbidité de l'eau brute au captage : prévision à J+1 (période de test)", "NTU",
+                                         dossier, "qualite_turbidite_j1.png"))
+    gr.graphiques.append(g.erreurs_par_horizon(
+        {"GRU": err_mod["GRU_QUALITE"]["TURBIDITE_CAPTAGE"], "LSTM": err_mod["LSTM_QUALITE"]["TURBIDITE_CAPTAGE"],
+         "Ridge": err_ref["Ridge"]["TURBIDITE_CAPTAGE"], "Persistance": err_ref["Persistance"]["TURBIDITE_CAPTAGE"]},
+        "Erreur de prévision de la turbidité selon l'horizon", "MAE (NTU)", dossier, "qualite_horizons.png"))
+    gr.graphiques.append(g.comparaison_methodes(
+        [gagnant.split("_")[0], "LSTM" if gagnant.startswith("GRU") else "GRU", "Ridge", "Persistance"],
+        [np.mean(err_mod[gagnant]["AMMONIUM_CAPTAGE"]), np.mean(err_mod["LSTM_QUALITE" if gagnant.startswith("GRU") else "GRU_QUALITE"]["AMMONIUM_CAPTAGE"]),
+         np.mean(err_ref["Ridge"]["AMMONIUM_CAPTAGE"]), np.mean(err_ref["Persistance"]["AMMONIUM_CAPTAGE"])],
+        "Ammonium au captage : erreur moyenne J+1..J+3", "MAE (mg/L)", dossier, "qualite_ammonium.png"))
+    # explicabilité : quelle station amont le réseau utilise-t-il pour prévoir le captage ?
+    modele_g = sorties[gagnant][0]
+    forme = Xn.shape[1:]
+    plat = Xn[tst].reshape(int(tst.sum()), -1)
+    nf = X.shape[1]
+    groupes = {p: [t * nf + k * len(GRANDEURS_ENTREE) + j for t in range(L) for j in range(len(GRANDEURS_ENTREE))]
+               for k, p in enumerate(POINTS_SONDES)}
+    groupes["Pluie"] = [t * nf + len(POINTS_SONDES) * len(GRANDEURS_ENTREE) + j for t in range(L) for j in range(2)]
+    imp = importance_permutation(lambda Z: modele_g.predict(Z.reshape(-1, *forme), verbose=0), plat, Yn[tst],
+                                 lambda a, b: float(np.mean(np.abs(a - b))), groupes)
+    gr.metriques["importance_stations"] = imp
+    gr.graphiques.append(g.importance(imp, "Ce que regarde le réseau pour prévoir le captage", "hausse de l'erreur (normalisée)",
+                                      dossier, "qualite_importance.png"))
+    for r in resultats.values():
+        r.metriques["mae_ridge_moyenne"] = {t: round(float(np.mean(v)), 4) for t, v in err_ref["Ridge"].items()}
+    return [resultats["GRU_QUALITE"], resultats["LSTM_QUALITE"]]
